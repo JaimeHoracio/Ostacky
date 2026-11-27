@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { findExecutablePath, computeTreeHash } from '../src/fs.js';
@@ -138,6 +138,8 @@ describe('build:mcp — bundles autocontenidos', () => {
         expect(existsSync(join(bundleDir, 'node_modules'))).toBe(false);
 
         const runDir = newDir('ostacky-bundle-run-');
+        // Simula un proyecto: el MCP resuelve la raíz al arrancar y exige <root>/.opencode/.
+        mkdirSync(join(runDir, '.opencode'), { recursive: true });
         const client = new McpClient(join(bundleDir, 'index.js'), runDir);
         try {
             await client.init();

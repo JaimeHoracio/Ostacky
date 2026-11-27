@@ -158,6 +158,7 @@ Engram y CodeGraph viven en `.opencode/tools/<herramienta>/bin/` y se exponen co
 ## Troubleshooting
 
 - **Instalé fuera del proyecto / sin git:** el log muestra `projectRoot` y `toolsDir` explícitos; si `toolsDir` apunta a tu home (ej. `C:\Users\...\.opencode\tools\codegraph`) y esperabas tu proyecto, corriste el comando fuera de un repo git. Hacé `cd` al proyecto y re-ejecutá.
+- **Raíz del proyecto del controller (`ostacky-controller`):** el MCP resuelve la raíz una vez al arrancar, en este orden: `OSTACKY_PROJECT_ROOT` si está definida; si no, el primer directorio desde el `cwd` que contenga `.opencode/`, sin subir más allá de la raíz de git. Sin `.git`, solo se mira el `cwd`. Por eso, en un proyecto sin git, abrí OpenCode en la carpeta que contiene `.opencode/`: si se abre en un subdirectorio, el MCP no arranca. La instalación local escribe `OSTACKY_PROJECT_ROOT` y no tiene este problema; la global no lo escribe.
 - **El install global creó `.opencode/` local:** actualizá (`npx ostacky@latest`) y reinstalá — el menú interactivo ya propaga el scope y el stack se omite en global.
 - **Windows `cmd.exe ... codegraph.cmd init -i` durante el install:** warning no fatal — el binario quedó, solo falta el índice. Reintentá con `npx ostacky install-stack --scope local` o corré `.opencode\tools\codegraph\bin\codegraph.exe init -i` dentro del proyecto.
 - **¿Errores en el stack?** Elegí el agente `ostacky` y ejecutá `/install-stack` en el chat: regenera el stack sin salir de la sesión.

@@ -2,11 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OstackyController } from '../assets/mcp/ostacky-controller/index.js';
+import { loadController } from './helpers/load-controller.js';
 
 const TMP_PREFIX = join(tmpdir(), 'ostacky-refresh-');
 let tmp: string;
-beforeEach(() => { tmp = mkdtempSync(TMP_PREFIX); });
+let OstackyController: any;
+beforeEach(async () => { tmp = mkdtempSync(TMP_PREFIX); ({ OstackyController } = await loadController(tmp)); });
 afterEach(() => { if (existsSync(tmp)) rmSync(tmp, { recursive: true, force: true }); });
 
 function baseState(state: string) {
@@ -40,9 +41,9 @@ describe('refresh_fingerprint: revalidación sin churn', () => {
   });
 
   it('SUBAGENTS: mismo flujo sin force', async () => {
-    const statePath = join(tmp, '.opencode2', 'ostacky-state.json');
+    const statePath = join(tmp, '.opencode', 'ostacky-state.json');
     const { mkdirSync } = await import('node:fs');
-    mkdirSync(join(tmp, '.opencode2'), { recursive: true });
+    mkdirSync(join(tmp, '.opencode'), { recursive: true });
     const c = new OstackyController({ statePath, initialState: baseState('EXECUTING_SUBAGENTS') });
     const p = join(tmp, 'b.ts');
     writeFileSync(p, 'v1', 'utf-8');
@@ -57,9 +58,9 @@ describe('refresh_fingerprint: revalidación sin churn', () => {
   });
 
   it('SPECIFICATION: refresh también vale en spec (ruta SPEC)', async () => {
-    const statePath = join(tmp, '.opencode3', 'ostacky-state.json');
+    const statePath = join(tmp, '.opencode', 'ostacky-state.json');
     const { mkdirSync } = await import('node:fs');
-    mkdirSync(join(tmp, '.opencode3'), { recursive: true });
+    mkdirSync(join(tmp, '.opencode'), { recursive: true });
     const c = new OstackyController({ statePath, initialState: baseState('SPECIFICATION') });
     const p = join(tmp, 'spec-a.ts');
     writeFileSync(p, 'v1', 'utf-8');
@@ -70,9 +71,9 @@ describe('refresh_fingerprint: revalidación sin churn', () => {
   });
 
   it('taskId solo: resuelve filePath del task', async () => {
-    const statePath = join(tmp, '.opencode4', 'ostacky-state.json');
+    const statePath = join(tmp, '.opencode', 'ostacky-state.json');
     const { mkdirSync } = await import('node:fs');
-    mkdirSync(join(tmp, '.opencode4'), { recursive: true });
+    mkdirSync(join(tmp, '.opencode'), { recursive: true });
     const c = new OstackyController({ statePath, initialState: baseState('EXECUTING_INLINE') });
     const p = join(tmp, 'c.ts');
     writeFileSync(p, 'v1', 'utf-8');

@@ -163,9 +163,57 @@ function lockPidAgeMs(pidPath) {
     }
 }
 
-function getProjectRoot(statePath) {
-    if (!statePath) return resolve(process.cwd());
-    return dirname(dirname(resolve(statePath)));
+/**
+ * Primer ancestro de `startDir` que contiene `.opencode/`. La búsqueda no pasa
+ * la raíz de git (dir con `.git`, o archivo en worktrees); sin git se limita a
+ * `startDir`. Devuelve null si no encuentra ninguno.
+ */
+function findProjectRoot(startDir) {
+    const start = resolve(startDir);
+    let gitRoot = null;
+    for (let d = start; ; d = dirname(d)) {
+        if (existsSync(join(d, '.git'))) {
+            gitRoot = d;
+            break;
+        }
+        if (dirname(d) === d) break;
+    }
+    const limit = gitRoot ?? start;
+    for (let d = start; ; d = dirname(d)) {
+        if (existsSync(join(d, '.opencode'))) return d;
+        if (d === limit) return null;
+        if (dirname(d) === d) return null;
+    }
+}
+
+/**
+ * Raíz del proyecto, fijada una vez al cargar el módulo (ver "Decisión: workspace = raíz
+ * del proyecto" en docs/superpowers/plans/2026-11-27-controller-projectroot-slots.md).
+ *  1) `OSTACKY_PROJECT_ROOT` si está definido (override explícito).
+ *  2) Si no, el primer ancestro de `process.cwd()` con `.opencode/`, sin pasar la raíz de git.
+ * No se deriva del state file: un slot (`<root>/.opencode/sessions/pool-NN.json`) está un
+ * nivel más abajo y cualquier derivación desde el state daría `<root>/.opencode`.
+ * Si no hay raíz, el módulo no carga: el MCP falla al arrancar, con mensaje claro.
+ */
+const PROJECT_ROOT = (() => {
+    if (process.env.OSTACKY_PROJECT_ROOT) return resolve(process.env.OSTACKY_PROJECT_ROOT);
+    const found = findProjectRoot(process.cwd());
+    if (!found) {
+        throw new Error(
+            `projectRoot no encontrado: ${process.cwd()} no contiene .opencode/ en ningún ancestro`
+        );
+    }
+    return found;
+})();
+
+// `statePath` se conserva en la firma para no tocar los callers; no influye en el resultado.
+function getProjectRoot(_statePath) {
+    return PROJECT_ROOT;
+}
+
+/** Raíz para mensajes de error (siempre resuelta al cargar el módulo). */
+function projectRootLabel(_statePath) {
+    return PROJECT_ROOT;
 }
 
 function isPathInsideProject(filePath, statePath) {
@@ -2945,7 +2993,7 @@ class OstackyController {
             return { outcome: 'CONFLICT', reason: `invalid taskId: ${taskId}` };
         }
         if (filePath && !isPathInsideProject(filePath, this.#statePath)) {
-            return { outcome: 'CONFLICT', reason: `filePath outside projectRoot: ${filePath}` };
+            return { outcome: 'CONFLICT', reason: `filePath outside projectRoot (${projectRootLabel(this.#statePath)}): ${filePath}` };
         }
         // 9.2: guard sensible en validate_edit
         if (filePath && this.isSensitiveFile(filePath) && !this.#state.allowedFiles?.[filePath]) {
@@ -3112,7 +3160,7 @@ class OstackyController {
         if (!taskId) return { error: 'taskId is required' };
         if (!isValidTaskId(taskId)) return { error: 'invalid taskId: must match /^[a-zA-Z0-9-_.\/:]+$/', taskId };
         if (filePath && !isPathInsideProject(filePath, this.#statePath)) {
-            return { error: 'filePath outside projectRoot', filePath };
+            return { error: `filePath outside projectRoot (${projectRootLabel(this.#statePath)}): ${filePath}`, filePath };
         }
         // 9.2: guard de credenciales — rechazar sensibles sin ALLOW
         if (filePath && this.isSensitiveFile(filePath) && !this.#state.allowedFiles?.[filePath]) {
@@ -3266,7 +3314,7 @@ class OstackyController {
         }
         if (!target) return { error: 'filePath or taskId with file is required', ok: false };
         if (!isPathInsideProject(target, this.#statePath)) {
-            return { error: `filePath outside projectRoot: ${target}`, ok: false, filePath: target };
+            return { error: `filePath outside projectRoot (${projectRootLabel(this.#statePath)}): ${target}`, ok: false, filePath: target };
         }
         if (this.isSensitiveFile(target) && !this.#state.allowedFiles?.[target]) {
             return { error: `BLOCKED: File ${target} requires check_file_access`, ok: false, filePath: target };
@@ -4340,4 +4388,4 @@ if (isDirectRun) {
     });
 }
 
-export { OstackyController, STATES, DEFAULT_STATE };
+export { OstackyController, STATES, DEFAULT_STATE, getProjectRoot, findProjectRoot, isPathInsideProject };

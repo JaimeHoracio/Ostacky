@@ -2,15 +2,17 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OstackyController } from '../assets/mcp/ostacky-controller/index.js';
+import { loadController } from './helpers/load-controller.js';
 
 const TMP_PREFIX = join(tmpdir(), 'ostacky-create-');
 let tmp: string;
+let OstackyController: any;
 
-beforeEach(() => {
+beforeEach(async () => {
     tmp = mkdtempSync(TMP_PREFIX);
     mkdirSync(join(tmp, '.opencode'), { recursive: true });
     mkdirSync(join(tmp, 'src'), { recursive: true });
+    ({ OstackyController } = await loadController(tmp));
 });
 
 afterEach(() => {

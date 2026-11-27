@@ -2,11 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OstackyController } from '../assets/mcp/ostacky-controller/index.js';
+import { loadController } from './helpers/load-controller.js';
 
 const TMP_PREFIX = join(tmpdir(), 'harness-');
 let tmp: string;
-beforeEach(() => { tmp = mkdtempSync(TMP_PREFIX); });
+let OstackyController: any;
+beforeEach(async () => { tmp = mkdtempSync(TMP_PREFIX); ({ OstackyController } = await loadController(tmp)); });
 afterEach(() => { if (existsSync(tmp)) rmSync(tmp, { recursive: true, force: true }); });
 
 describe('1.1 Trim seguro', () => {
@@ -199,7 +200,7 @@ describe('1.9 block/replan', () => {
 describe('2.2 MAX_TASKS configurable', () => {
   it('OSTACKY_MAX_TASKS=200 usa 200 y 999 se capa a 500', async () => {
     process.env.OSTACKY_MAX_TASKS = '200';
-    const { OstackyController: C } = await import('../assets/mcp/ostacky-controller/index.js');
+    const { OstackyController: C } = await loadController(tmp);
     // We can't easily test without restarting, but check that getMaxTasks via trim works: we test via creating many tasks
     const statePath = join(tmp, 'state2.json');
     const c = new C({ statePath, initialState: { state: 'EXECUTING_INLINE', tasks: {}, expectedTasks: Array.from({ length: 200 }, (_, i) => `T${i}`), audit: [], auditSeq: 0 } as any });

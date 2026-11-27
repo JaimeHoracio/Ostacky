@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OstackyController } from '../assets/mcp/ostacky-controller/index.js';
+import { loadController } from './helpers/load-controller.js';
 
 /**
  * Dos drifts del cierre detectados en uso real:
@@ -17,9 +17,11 @@ import { OstackyController } from '../assets/mcp/ostacky-controller/index.js';
  */
 
 let tmp = '';
+let OstackyController: any;
 
-beforeEach(() => {
+beforeEach(async () => {
     tmp = mkdtempSync(join(tmpdir(), 'ostacky-verif-path-'));
+    ({ OstackyController } = await loadController(tmp));
 });
 
 afterEach(() => {

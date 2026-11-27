@@ -33,8 +33,8 @@
       "file": "assets/mcp/ostacky-controller/",
       "description": "Máquina de estados persistida con @modelcontextprotocol/server SDK. v0.11.1: 22 tools (incluye set_handoff, get_handoff, clear_handoff, get_available_transitions funcional). Bugfixes: consecutiveFailures real, lastHandoff state, defaultChoice persistido. Robustez: degraded mode automático tras 3 fallos, persistence condicional para Nivel 0, prune de skills obsoletas.",
       "version": "0.11.1",
-      "sha256": "f46329df621a4f509f10582a5c7585418b57aff6e50fc9a119b142551e0b848c",
-      "sourceSha256": "b95f4b1a9b2b75fb4db30f5b187504f482372fd2176c632e9f0199c2dedd4504"
+      "sha256": "a258b27aa80ca3b3efb2da45b3fbda6905c0db1937468a8767a9b2908ed12494",
+      "sourceSha256": "ed37e17d3d03d0e2c9bc291999a0c2922056e2722924735ccf72fd81b8e0fee4"
     },
     {
       "name": "openspec",

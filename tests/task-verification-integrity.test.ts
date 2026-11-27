@@ -2,12 +2,15 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { OstackyController, parseTaskVerifications } from "../assets/mcp/ostacky-controller/index.js";
+import { loadController } from "./helpers/load-controller.js";
 
 const TMP_PREFIX = join(tmpdir(), "ostacky-task-verif-");
 let tmp: string;
-beforeEach(() => {
+let OstackyController: any;
+let parseTaskVerifications: any;
+beforeEach(async () => {
     tmp = mkdtempSync(TMP_PREFIX);
+    ({ OstackyController, parseTaskVerifications } = await loadController(tmp));
 });
 afterEach(() => {
     if (existsSync(tmp)) rmSync(tmp, { recursive: true, force: true });

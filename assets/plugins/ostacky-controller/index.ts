@@ -499,7 +499,7 @@ function fastFingerprint(filePath: string): string | null {
   } catch { return null }
 }
 
-function isPathInsideProject(filePath: string, directory: string): boolean {
+export function isPathInsideProject(filePath: string, directory: string): boolean {
   if (!filePath) return true
   try {
     const projectRoot = directory

@@ -62,6 +62,37 @@ describe('createMcpConfigEntry', () => {
         });
     });
 
+    it('writes OSTACKY_PROJECT_ROOT only when a project root is passed (local scope)', () => {
+        const local = createMcpConfigEntry(
+            'ostacky-controller',
+            '/usr/bin/node',
+            '/w/.opencode/mcp/ostacky-controller/index.js',
+            '/w/.opencode/ostacky-state.json',
+            '/w'
+        ) as { environment: Record<string, string> };
+        expect(local.environment.OSTACKY_PROJECT_ROOT).toBe('/w');
+
+        const global = createMcpConfigEntry(
+            'ostacky-controller',
+            '/usr/bin/node',
+            '/g/mcp/ostacky-controller/index.js',
+            '/g/ostacky-state.json'
+        ) as { environment: Record<string, string> };
+        expect(global.environment.OSTACKY_PROJECT_ROOT).toBeUndefined();
+    });
+
+    it('no fija cwd ni pool en la entrada del controller', () => {
+        const entry = createMcpConfigEntry(
+            'ostacky-controller',
+            '/usr/bin/node',
+            '/w/.opencode/mcp/ostacky-controller/index.js',
+            '/w/.opencode/ostacky-state.json',
+            '/w'
+        ) as Record<string, unknown>;
+        expect('cwd' in entry).toBe(false);
+        expect('pool' in entry).toBe(false);
+    });
+
     it('performs an initialize and tools/list readiness probe for the controller', async () => {
         await expect(
             probeMcpServer(

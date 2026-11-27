@@ -51,7 +51,8 @@ export function createMcpConfigEntry(
     name: string,
     nodeExecutable: string,
     serverPath: string,
-    statePath?: string
+    statePath?: string,
+    projectRoot?: string
 ): Record<string, unknown> {
     const entry: Record<string, unknown> = {
         type: 'local',
@@ -60,8 +61,13 @@ export function createMcpConfigEntry(
         timeout: { catalog: 30000, execution: 300000 },
         protocol: 'legacy',
     };
-    if (name === 'ostacky-controller' && statePath) {
-        entry.environment = { OSTACKY_STATE_PATH: statePath };
+    if (name === 'ostacky-controller') {
+        const environment: Record<string, string> = {};
+        // Solo en scope local: la raíz del proyecto (dir que contiene .opencode/).
+        // En global no se escribe: el MCP arranca en el workspace de cada proyecto.
+        if (projectRoot) environment.OSTACKY_PROJECT_ROOT = projectRoot;
+        if (statePath) environment.OSTACKY_STATE_PATH = statePath;
+        if (Object.keys(environment).length > 0) entry.environment = environment;
     }
     return entry;
 }
@@ -524,7 +530,13 @@ export async function installMcpServer(item: ManifestItem, manifest: Manifest, p
     // Global: la config vive DENTRO del dir global (<globalDir>/opencode.json);
     // local: en el project root (dirname de <root>/.opencode).
     const { getGlobalOpenCodeDir: getGlobalDir } = await import('./fs.js');
-    const projectRoot = paths.root === getGlobalDir() ? paths.root : dirname(paths.root);
+    // WORKSPACE = RAÍZ DEL PROYECTO (directorio que contiene .opencode/). OpenCode puede
+    // arrancar el MCP local con cwd en la raíz o en un subdirectorio de la sesión, así que
+    // el controller sube desde process.cwd() hasta el primer ancestro con .opencode/, sin pasar la raíz de git.
+    // La entrada NO debe fijar `cwd` ni `pool`: un cwd fijo o un pool compartido rompe la
+    // resolución de rutas de complete_task/validate_edit.
+    const isGlobalScope = paths.root === getGlobalDir();
+    const projectRoot = isGlobalScope ? paths.root : dirname(paths.root);
     const dest = join(paths.mcp, item.name);
     const staging = `${dest}.staging-${process.pid}-${Date.now()}`;
     const statePath = item.name === 'ostacky-controller' ? join(paths.root, 'ostacky-state.json') : undefined;
@@ -590,7 +602,13 @@ export async function installMcpServer(item: ManifestItem, manifest: Manifest, p
             setMcpEntryAtProjectRoot(
                 projectRoot,
                 item.name,
-                createMcpConfigEntry(item.name, nodeExecutable, join(dest, 'index.js'), statePath)
+                createMcpConfigEntry(
+                    item.name,
+                    nodeExecutable,
+                    join(dest, 'index.js'),
+                    statePath,
+                    isGlobalScope ? undefined : projectRoot
+                )
             );
             upsertLockfile(paths, 'mcpServers', item, manifest, artifactHash);
             promotion.commit();
