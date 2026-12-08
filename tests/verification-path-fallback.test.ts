@@ -89,6 +89,12 @@ describe('cierre: needle file: sin task.filePath', () => {
             initialState: baseState('EXECUTING_INLINE', {
                 tasks: { T1: { status: 'COMPLETED' } },
                 taskVerifications: { T1: 'file:src/a.ts contiene export const foo' },
+                closeoutRun: {
+                    changeId: null,
+                    source: 'inline',
+                    taskIds: ['T1'],
+                    checks: { T1: 'file:src/a.ts contiene export const foo' },
+                },
             }),
         });
 

@@ -8,7 +8,7 @@
       "file": "assets/agents/ostacky.md",
       "description": "Orquestador con recuperación automática (nunca se congela), ruteo por nivel de impacto, controller MCP con SDK oficial, edición segura con fallback inline, y delegación en OpenSpec + Superpowers. v0.11.2: prune de skills obsoletas, lastHandoff, getAvailableTransitions, consecutiveFailures real, mem_session_summary automático al cierre.",
       "version": "0.11.2",
-      "sha256": "4429fdc6a5eccfa4bbc00a17032033bcac5f2991bd5992eaf379baa3cb22e1c4"
+      "sha256": "181121e22c04e58e55f11647f88d86423a1759fc4c1efabb0c737af8576d7eef"
     }
   ],
   "commands": [
@@ -33,8 +33,8 @@
       "file": "assets/mcp/ostacky-controller/",
       "description": "Máquina de estados persistida con @modelcontextprotocol/server SDK. v0.11.2: 22 tools (incluye set_handoff, get_handoff, clear_handoff, get_available_transitions funcional). Bugfixes: consecutiveFailures real, lastHandoff state, defaultChoice persistido. Robustez: degraded mode automático tras 3 fallos, persistence condicional para Nivel 0, prune de skills obsoletas.",
       "version": "0.11.2",
-      "sha256": "5051dc0b1ced6deba7035bb8c59d668c409f3d060dd3782717be3928e5e3433b",
-      "sourceSha256": "83ef396fab1af5e3f5106eaa49a9a68c479823ee1d883385ff46362c5c9002b9"
+      "sha256": "7cfe9cb855e4b7fca164454848b5d624552e9a80bfe4b58be42fd44c0c00eca4",
+      "sourceSha256": "eb887a12131be85d8de72383879b3d4c91319a4f40deda085ebea20ae9254652"
     },
     {
       "name": "openspec",
@@ -58,7 +58,7 @@
       "file": "assets/skills/execution-mode-evaluation/SKILL.md",
       "description": "Skill de análisis de modo de ejecución — output reconciliado con controller snapshot contract (recommendation field)",
       "version": "0.11.2",
-      "sha256": "9090132ccfe31dcf34b6d5f399c1135dcb1044c504d4beb026e0c7d9e09e7c0d"
+      "sha256": "697281515bf9ffc34278da1d49cd2c745eb2235ca544333a71b810e1c92d2406"
     },
     {
       "name": "tdd",
@@ -107,7 +107,7 @@
       "file": "assets/skills/openspec-apply-change/SKILL.md",
       "description": "Skill de aplicación de change (OpenSpec)",
       "version": "0.11.2",
-      "sha256": "dfc823bf89fc7505e91ab6dee9c1f004be38a410bd3d88fb67b211b1b6cbb1d0"
+      "sha256": "597cb70538089e71f9e18487b14a35d768ea0cb41601de5364d64cd845b66818"
     },
     {
       "name": "openspec-archive-change",

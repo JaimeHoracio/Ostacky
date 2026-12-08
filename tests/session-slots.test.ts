@@ -57,6 +57,15 @@ describe("session-slots — actividad y elegibilidad", () => {
     expect(isRecycleEligible({ ...terminal(1, 8), state: "EXECUTING_INLINE" }, NOW, cfg)).toBe(false);
     expect(isRecycleEligible({ ...terminal(1, 8), quarantined: true }, NOW, cfg)).toBe(false);
   });
+
+  it("ABANDONED es terminal: ni activa ni bloquea el reciclaje", () => {
+    const abandoned = slot(1, {
+      sessionId: "old", requestId: "r-aband", state: "ABANDONED",
+      ownerHeartbeat: NOW - 8 * DAY, lastUsedAt: NOW - 8 * DAY,
+    });
+    expect(isActiveSlot(abandoned, NOW, cfg)).toBe(false);
+    expect(isRecycleEligible(abandoned, NOW, cfg)).toBe(true);
+  });
 });
 
 describe("session-slots — decideSlot", () => {

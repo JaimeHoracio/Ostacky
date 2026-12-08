@@ -98,6 +98,15 @@ Implement tasks from an OpenSpec change.
    - If all done: suggest archive
    - If paused: explain why and wait for guidance
 
+9. **Cierre verificable (controller Ostacky)**
+
+   Si el proyecto usa el controller de Ostacky, no cierres por tu cuenta: `implementation_complete` y `sync_complete` evalúan una única puerta sobre la lista fijada al registrar el run (IDs + declaraciones `— verificar:`), las tareas COMPLETED y los fingerprints en disco.
+
+   - Sólo `outcome: checks_passed` (o `not_required` en Level 0 DIRECT sin tareas) es cierre real.
+   - `incomplete` devuelve `pending`, `staleFiles` y `failures`: corregí cada uno (completar task, `refresh_fingerprint`, reunir evidencia `test:` real) y reintentá. No marques "listo".
+   - `forced_unverified` (force confirmado) NO transiciona ni reporta `checks_passed`; `not_covered` (plan Superpowers sin registrar) tampoco.
+   - `sync_complete` no tiene force: con evidencia incompleta queda en `SYNC`. Para descartar el run: `block` + `abandon` (termina en `ABANDONED`, no en `DONE`).
+
 **Output During Implementation**
 
 ```

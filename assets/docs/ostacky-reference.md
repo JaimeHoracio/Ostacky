@@ -14,8 +14,11 @@ EXECUTION_ANALYSIS: record_execution_analysis→EXECUTION_DECISION_PENDING, bloc
 EXECUTION_DECISION_PENDING: consume_execution_decision(INLINE→EXECUTING_INLINE, SUBAGENT→EXECUTING_SUBAGENTS), block→BLOCKED
 EXECUTING_INLINE/SUBAGENTS: implementation_complete→SYNC, block→BLOCKED (block preserva tasks, replan prohibido)
 SYNC: sync_complete→DONE
-BLOCKED: replan→INTERPRETATION_PENDING, abandon→DONE
+BLOCKED: replan→INTERPRETATION_PENDING, abandon→ABANDONED
+SYNC: sync_complete→DONE (sólo si la puerta de cierre da checks_passed/not_required)
 ```
+
+`ABANDONED` es terminal (no `DONE`): no reporta `checks_passed` y sus slots son reciclables como cualquier request terminada.
 
 `proceed_to_route` deprecated → no-op alias retorna `{deprecated:true, state:"ROUTE_DECISION_PENDING"}` (compat).
 
@@ -78,6 +81,24 @@ Cubre `read`/`grep`/`glob`/`read_mcp_resource` y **`shell`** cuando el comando r
 **No se usa `status`:** en OpenCode 2.0.32, `sh -c 'exit 3'` llega con `status: "completed"` y `result.metadata.status: "completed"`. El único campo veraz es `result.metadata.exit`.
 
 **Límites declarados:** un test débil pasa (semántica, no mecánica); sin el plugin no hay `shellRuns` y `test:` falla cerrado.
+
+**Retención (D3):** `shellRuns` guarda la ÚLTIMA corrida por comando normalizado declarado (no una ventana global de 25). Un check temprano no se desaloja porque el run tenga muchas corridas después; el cap de seguridad es 200 entradas. La normalización recorta `cd … &&` y `2>&1`; un pipe a `tail|head|grep` queda marcado `maskedExit` y no vale como verde.
+
+## Cierre verificable (closeout gate)
+
+`implementation_complete` y `sync_complete` comparten una única puerta interna. Al registrar el run (`record_execution_analysis` o `set_expected_tasks`) el controlador fija `closeoutRun = {changeId, source, taskIds, checks}`; el cierre re-evalúa esa lista contra el disco y la evidencia observada.
+
+Resultados:
+
+| outcome | cuándo | efecto |
+|---------|--------|--------|
+| `checks_passed` | todo COMPLETED, declaraciones presentes y verdes, fingerprints frescos | transiciona (`SYNC` o `DONE`) |
+| `incomplete` | pending, declaración faltante/roja, `tasks.md` ausente/vacío/cambiado, o fingerprint stale | NO transiciona; devuelve `pending`, `staleFiles`, `failures` |
+| `not_required` | Level 0 DIRECT sin tareas | transiciona, sin exigir checks |
+| `forced_unverified` | `force:true` con confirmación humana y evidencia incompleta (D4) | NO transiciona: queda en ejecución y audita `FORCE` |
+| `not_covered` | plan Superpowers sin registrar | NO transiciona ni reporta `checks_passed` |
+
+Reglas: `source: tasks.md` se re-parsea en cada cierre y falla si cambian IDs o declaraciones entre cierres; `source: inline` usa `checks` del snapshot (`taskVerifications`/`checks`); un run rastreado Level ≠ 0 exige una declaración `— verificar:` por tarea completada, y `verify_task` sin declaración devuelve `ok:false`. `sync_complete` no tiene `force`: con evidencia incompleta responde error y deja el estado en `SYNC`. Para descartar trabajo se usa `block`/`abandon`; `abandon` desde `BLOCKED` termina en `ABANDONED` (D6), nunca en `DONE`.
 
 ## Force gate (human confirmation, D4)
 

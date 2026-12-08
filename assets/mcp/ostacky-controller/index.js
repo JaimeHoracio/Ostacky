@@ -372,6 +372,79 @@ export function findTestEvidence({ runs, cmd, lastMutationTs, now = Date.now() }
     return { ok: true, reason: `exit 0 hace ${Math.max(0, Math.round((now - last.ts) / 1000))}s`, run: last };
 }
 
+/**
+ * verifiable-task-closeout: una declaración (`file:` / `codegraph:` / `test:`)
+ * se evalúa con la misma evidencia local que `verifyTask`, sin persistir nada.
+ * Devuelve { ok, reason } — el gate agrega el motivo a `failures`.
+ */
+function evaluateDeclaredCheck(verif, task, state, statePath) {
+    const raw = String(verif || '').trim();
+    if (!raw) return { ok: false, reason: 'sin verificación declarada' };
+    let needle = raw;
+    let declaredPath = null;
+    if (needle.startsWith('codegraph:')) {
+        needle = needle.slice('codegraph:'.length).trim();
+    } else if (needle.startsWith('file:')) {
+        const rest = needle.slice('file:'.length).trim();
+        const parts = rest.split('contiene');
+        declaredPath = (parts[0] || '').trim() || null;
+        needle = (parts[1] || parts[0] || '').trim() || rest;
+    } else if (needle.startsWith('test:')) {
+        const cmd = needle.slice('test:'.length).trim();
+        const ev = findTestEvidence({
+            runs: state?.shellRuns,
+            cmd,
+            lastMutationTs: state?.lastMutationTs,
+        });
+        return { ok: ev.ok, reason: ev.reason, run: ev.run, command: cmd };
+    }
+    if (!needle) return { ok: false, reason: `verificación vacía: ${raw}` };
+    let content = null;
+    const fp = task?.filePath || declaredPath;
+    if (fp) {
+        try {
+            const abs = fp.startsWith('/') || /^[A-Za-z]:/.test(fp) ? resolve(fp) : resolve(getProjectRoot(statePath), fp);
+            if (existsSync(abs)) content = readFileSync(abs, 'utf-8');
+        } catch {}
+    }
+    const ok = !!(content && content.includes(needle));
+    return { ok, reason: ok ? 'encontrado' : `no encontrado en ${fp || 'archivo'}`, filePath: fp, needle };
+}
+
+/** Compara dos listas de IDs sin importar orden ni duplicados. */
+function sameStringSet(a, b) {
+    const as = Array.isArray(a) ? a : [];
+    const bs = Array.isArray(b) ? b : [];
+    if (as.length !== bs.length) return false;
+    const setB = new Set(bs);
+    const setA = new Set(as);
+    if (setA.size !== setB.size) return false;
+    for (const id of setA) if (!setB.has(id)) return false;
+    return true;
+}
+
+/** Construye el `closeoutRun` que se fija al registrar el run. */
+function buildCloseoutRun(snapshot, changeId, tasksMdIds, expectedTasks, taskVerifs) {
+    const source =
+        snapshot?.source === 'superpowers' || snapshot?.planSource === 'superpowers'
+            ? 'superpowers'
+            : Array.isArray(tasksMdIds) && tasksMdIds.length > 0
+              ? 'tasks.md'
+              : Array.isArray(expectedTasks) && expectedTasks.length > 0
+                ? 'inline'
+                : 'none';
+    const checks = {};
+    for (const [tid, v] of Object.entries(taskVerifs || {})) {
+        if (typeof v === 'string' && v.trim()) checks[tid] = v.trim();
+    }
+    return {
+        changeId: changeId || null,
+        source,
+        taskIds: Array.isArray(expectedTasks) ? [...expectedTasks] : [],
+        checks,
+    };
+}
+
 function isValidTaskId(taskId) {
     return typeof taskId === 'string' && /^[a-zA-Z0-9-_.\/:]+$/.test(taskId);
 }
@@ -1412,6 +1485,7 @@ class OstackyController {
             BLOCKED: 'Call replan to restart, or abandon to stop.',
             SYNC: 'Call sync_complete to finish.',
             DONE: 'Session complete. Call start_request for a new session.',
+            ABANDONED: 'Run abandoned (terminal). Call start_request for a new session.',
         };
         return suggestions[state] || `Unexpected state: ${state}`;
     }
@@ -1812,7 +1886,10 @@ class OstackyController {
         const to = this.#isAllowedTransition(this.#state.state, 'abandon');
         if (!to) return this.#makeError(`Cannot abandon from state ${this.#state.state}`, 'abandon');
         await this.#transition(to, { error: reason || 'Abandoned' });
-        await this.#audit('BLOCKED/DONE', 'abandon', reason || 'no reason');
+        // D6: el abandono es terminal (ABANDONED), nunca DONE ni checks_passed.
+        await this.#audit('ABANDONED', 'abandon', reason || 'no reason');
+        // Terminal: dejar el registro visible aun cuando el buffer no llegue a 10.
+        await this.#flushAudit();
         return { state: this.#state.state, revision: this.#state.revision };
     }
 
@@ -2017,6 +2094,26 @@ class OstackyController {
             const parsedVerifs = parseTaskVerifications(this.#state.changeId, this.#statePath);
             taskVerifs = Object.keys(parsedVerifs).length ? parsedVerifs : null;
         } catch {}
+        // DIRECT inline (Level 0+1 / 1+) declara checks en el snapshot: sin tasks.md no hay
+        // otra fuente. Se aceptan `taskVerifications` o `checks` (mapa taskId -> declaración).
+        if (!taskVerifs && snapshot && typeof snapshot === 'object') {
+            const inlineChecks = snapshot.taskVerifications || snapshot.checks;
+            if (inlineChecks && typeof inlineChecks === 'object') {
+                const cleaned = {};
+                for (const [tid, v] of Object.entries(inlineChecks)) {
+                    if (isValidTaskId(tid) && typeof v === 'string' && v.trim()) cleaned[tid] = v.trim();
+                }
+                if (Object.keys(cleaned).length) taskVerifs = cleaned;
+            }
+        }
+        // verifiable-task-closeout: fijar la lista (IDs + declaraciones) al registrar el run.
+        const closeoutRun = buildCloseoutRun(
+            snapshot,
+            this.#state.changeId,
+            tasksMdIds,
+            expectedTasks,
+            taskVerifs
+        );
         // 8.1/8.2: lastProposal for execution — reasoning con plan
         let execShown = false;
         let execFiles = [];
@@ -2057,6 +2154,7 @@ class OstackyController {
             expectedTasks: Array.isArray(expectedTasks) ? [...expectedTasks] : null,
             expectedTaskCount: typeof expectedTaskCount === 'number' ? expectedTaskCount : null,
             taskVerifications: taskVerifs,
+            closeoutRun,
             lastProposal: execLastProposal,
         });
         await this.#audit('EXECUTION_DECISION_PENDING', 'record_execution_analysis');
@@ -2239,6 +2337,114 @@ class OstackyController {
         }
     }
 
+    /**
+     * verifiable-task-closeout: la ÚNICA puerta de integridad.
+     * Evalúa la lista fijada en `closeoutRun` (IDs + declaraciones), la evidencia
+     * de shell observada y los fingerprints. La llaman `implementationComplete`
+     * y `syncComplete` por igual; nunca transiciona por sí misma.
+     */
+    #evaluateCloseout() {
+        const run = this.#state.closeoutRun;
+        if (!run || typeof run !== 'object') {
+            return {
+                outcome: 'incomplete',
+                pending: [],
+                staleFiles: [],
+                failures: ['run sin closeoutRun: volvé a registrar el run con record_execution_analysis'],
+            };
+        }
+        if (run.source === 'superpowers') {
+            return {
+                outcome: 'not_covered',
+                pending: [],
+                staleFiles: [],
+                failures: ['plan Superpowers no registrado por el controlador'],
+            };
+        }
+        const taskIds = Array.isArray(run.taskIds) ? run.taskIds : [];
+        if (taskIds.length === 0) {
+            if (this.#state.level === '0' && this.#state.routeChoice === 'DIRECT') {
+                return { outcome: 'not_required', pending: [], staleFiles: [], failures: [] };
+            }
+            return {
+                outcome: 'incomplete',
+                pending: [],
+                staleFiles: [],
+                failures: ['lista de tareas vacía: un run no-Level 0 requiere checks'],
+            };
+        }
+        const declared = run.checks && typeof run.checks === 'object' ? run.checks : {};
+        const failures = [];
+        // D2: la fuente fijada se compara contra el disco en ambos cierres.
+        if (run.source === 'tasks.md') {
+            let currentIds = [];
+            let currentChecks = {};
+            try {
+                currentIds = parseTasksMd(this.#state.changeId, this.#statePath);
+            } catch {}
+            try {
+                currentChecks = parseTaskVerifications(this.#state.changeId, this.#statePath);
+            } catch {}
+            if (currentIds.length === 0) {
+                failures.push('tasks.md ausente, ilegible o vacío al cerrar');
+            } else if (!sameStringSet(taskIds, currentIds)) {
+                failures.push(
+                    `tasks.md cambió los IDs entre cierres (registrados: ${taskIds.join(',')}; actuales: ${currentIds.join(',')})`
+                );
+            }
+            const allIds = new Set([...taskIds, ...currentIds]);
+            for (const id of allIds) {
+                if ((declared[id] || '') !== (currentChecks[id] || '')) {
+                    failures.push(`declaración de ${id} cambió entre cierres`);
+                }
+            }
+        } else if (run.source === 'none') {
+            failures.push('run sin fuente de tareas registrada');
+        }
+        const pending = taskIds.filter(
+            (id) => !this.#state.tasks?.[id] || this.#state.tasks[id].status !== 'COMPLETED'
+        );
+        // D2/3.2: un run rastreado no-Level 0 exige una declaración por tarea completada.
+        const requiresChecks = !!this.#state.level && this.#state.level !== '0';
+        for (const id of taskIds) {
+            const task = this.#state.tasks?.[id];
+            if (!task || task.status !== 'COMPLETED') continue;
+            const verif = declared[id];
+            if (!verif) {
+                if (requiresChecks) failures.push(`${id}: sin verificación declarada`);
+                continue;
+            }
+            const res = evaluateDeclaredCheck(verif, task, this.#state, this.#statePath);
+            if (!res.ok) failures.push(`${id}: ${verif} — ${res.reason}`);
+        }
+        // Fingerprints stale o faltantes (misma regla que el gate previo).
+        const staleFiles = [];
+        const seenFp = new Set();
+        try {
+            for (const [taskId, info] of Object.entries(this.#state.tasks || {})) {
+                if (info.status !== 'COMPLETED' || !info.filePath) continue;
+                if (!info.fileHash) {
+                    staleFiles.push(`${taskId}:${info.filePath} (missing hash)`);
+                    seenFp.add(info.filePath);
+                    continue;
+                }
+                const current = fingerprintFor(info.filePath, this.#statePath);
+                if (!current) staleFiles.push(`${taskId}:${info.filePath} (missing)`);
+                else if (current !== info.fileHash) staleFiles.push(`${taskId}:${info.filePath} (stale fingerprint)`);
+                seenFp.add(info.filePath);
+            }
+            for (const [fp, stored] of Object.entries(this.#state.fileFingerprints || {})) {
+                if (seenFp.has(fp)) continue;
+                const cur = fingerprintFor(fp, this.#statePath);
+                if (!cur) staleFiles.push(`${fp} (missing)`);
+                else if (cur !== stored) staleFiles.push(`${fp} (stale fingerprint)`);
+            }
+        } catch {}
+        const outcome =
+            pending.length === 0 && staleFiles.length === 0 && failures.length === 0 ? 'checks_passed' : 'incomplete';
+        return { outcome, pending, staleFiles, failures };
+    }
+
     async implementationComplete({ force } = {}) {
         this.#load();
         const to = this.#isAllowedTransition(this.#state.state, 'implementation_complete');
@@ -2247,79 +2453,22 @@ class OstackyController {
                 `Cannot complete implementation from state ${this.#state.state}`,
                 'implementation_complete'
             );
-        // C2 gate: check expectedTasks vs completed — do NOT transition if pending and not forced
-        // D3: un cache vacío no vacía el gate — se deriva de tasks.md.
-        const derivedExpected = this.#deriveExpectedTasks();
-        let pending = [];
-        if (Array.isArray(derivedExpected) && derivedExpected.length > 0) {
-            pending = derivedExpected.filter(
-                (id) => !this.#state.tasks[id] || this.#state.tasks[id].status !== 'COMPLETED'
-            );
-        } else if (typeof this.#state.expectedTaskCount === 'number') {
-            const completed = Object.values(this.#state.tasks).filter((t) => t.status === 'COMPLETED').length;
-            if (completed < this.#state.expectedTaskCount)
-                pending = [`${completed}/${this.#state.expectedTaskCount} completed`];
+        // verifiable-task-closeout: puerta ÚNICA (misma que syncComplete).
+        const { outcome, pending, staleFiles, failures } = this.#evaluateCloseout();
+        const hasBlocking = outcome !== 'checks_passed' && outcome !== 'not_required';
+        if (outcome === 'not_covered') {
+            return {
+                error: 'not_covered - el run no está cubierto por el controlador',
+                outcome,
+                state: this.#state.state,
+                pending,
+                failures,
+                current_state: this.#state.state,
+                attempted_transition: 'implementation_complete',
+                suggestion:
+                    'El plan Superpowers no fue registrado; registrá el run con tasks.md o ejecutá DIRECT con IDs y checks declarados. Este cierre no puede reportar checks_passed.',
+            };
         }
-        // T3: also block on stale fingerprints-vs-disk
-        let staleFiles = [];
-        const seenFp2 = new Set();
-        try {
-            for (const [taskId, info] of Object.entries(this.#state.tasks || {})) {
-                if (info.status !== 'COMPLETED' || !info.filePath) continue;
-                // task-verification-integrity D2: COMPLETED con filePath y sin hash es un fantasma
-                // (complete_task lo aceptaba); antes se salteaba y quedaba invisible al cierre.
-                if (!info.fileHash) {
-                    staleFiles.push(`${taskId}:${info.filePath} (missing hash)`);
-                    seenFp2.add(info.filePath);
-                    continue;
-                }
-                const current = fingerprintFor(info.filePath, this.#statePath);
-                if (!current) staleFiles.push(`${taskId}:${info.filePath} (missing)`);
-                else if (current !== info.fileHash) staleFiles.push(`${taskId}:${info.filePath} (stale fingerprint)`);
-                seenFp2.add(info.filePath);
-            }
-            for (const [fp, stored] of Object.entries(this.#state.fileFingerprints || {})) {
-                if (seenFp2.has(fp)) continue;
-                const cur = fingerprintFor(fp, this.#statePath);
-                if (!cur) staleFiles.push(`${fp} (missing)`);
-                else if (cur !== stored) staleFiles.push(`${fp} (stale fingerprint)`);
-            }
-        } catch {}
-        // Generico: verificar tasks con verificacion definida
-        let verificationFailed = [];
-        try {
-            const verifs = this.#state.taskVerifications || {};
-            for (const [tid, verif] of Object.entries(verifs)) {
-                const task = this.#state.tasks[tid];
-                if (!task || task.status !== 'COMPLETED') continue;
-                let needle = String(verif).trim();
-                let declaredPath = null;
-                if (needle.startsWith('codegraph:')) needle = needle.slice('codegraph:'.length).trim();
-                else if (needle.startsWith('file:')) {
-                    const rest = needle.slice('file:'.length).trim();
-                    const parts = rest.split('contiene');
-                    declaredPath = (parts[0] || '').trim() || null;
-                    needle = (parts[1] || parts[0] || '').trim() || rest;
-                } else if (needle.startsWith('test:')) continue;
-                if (!needle) continue;
-                let content = null;
-                // El path de la verificación es la fuente: `task.filePath` puede no
-                // existir (tasks completadas sin archivo declarado).
-                const fp = task.filePath || declaredPath;
-                if (fp) {
-                    try {
-                        const abs =
-                            fp.startsWith('/') || /^[A-Za-z]:/.test(fp)
-                                ? resolve(fp)
-                                : resolve(getProjectRoot(this.#statePath), fp);
-                        if (existsSync(abs)) content = readFileSync(abs, 'utf-8');
-                    } catch {}
-                }
-                const found = content ? content.includes(needle) : false;
-                if (!found) verificationFailed.push(`${tid}: ${verif} no encontrado en ${fp || 'archivo'}`);
-            }
-        } catch {}
-        const hasBlocking = pending.length > 0 || staleFiles.length > 0 || verificationFailed.length > 0;
         if (hasBlocking && !force) {
             const pendingMsg =
                 pending.length > 0 ? `Te faltan ${pending.length} task(s) por completar: ${pending.join(', ')}.` : '';
@@ -2328,20 +2477,23 @@ class OstackyController {
                     ? `Hay ${staleFiles.length} archivo(s) con fingerprint stale o faltante: ${staleFiles.join(', ')}.`
                     : '';
             const verifMsg =
-                verificationFailed.length > 0
-                    ? `Hay ${verificationFailed.length} verificación(es) fallida(s): ${verificationFailed.join(', ')}.`
+                failures.length > 0
+                    ? `Hay ${failures.length} verificación(es) fallida(s): ${failures.join(', ')}.`
                     : '';
             const detail = [pendingMsg, staleMsg, verifMsg].filter(Boolean).join(' ');
-            const isVerif = verificationFailed.length > 0;
+            const isVerif = failures.length > 0;
             return {
                 error: isVerif
-                    ? `verification failed - No puedo cerrar: ${verificationFailed.length} verificación(es) fallida(s)`
+                    ? `verification failed - No puedo cerrar: ${failures.length} verificación(es) fallida(s)`
                     : staleFiles.length > 0
                       ? `stale fingerprints - No puedo cerrar: ${pending.length} task(s) pendiente(s) y ${staleFiles.length} archivo(s) stale`
                       : `tasks incomplete - No puedo cerrar: te faltan ${pending.length} task(s) por completar`,
+                outcome: 'incomplete',
+                state: this.#state.state,
                 pending,
                 staleFiles: staleFiles.length ? staleFiles : undefined,
-                verificationFailed: verificationFailed.length ? verificationFailed : undefined,
+                failures: failures.length ? failures : undefined,
+                verificationFailed: failures.length ? failures : undefined,
                 current_state: this.#state.state,
                 attempted_transition: 'implementation_complete',
                 suggestion: `${detail} Si refinaste archivos tras el complete (fingerprint stale), llamá refresh_fingerprint({filePath}) por cada archivo y reintentá implementation_complete sin force. Solo si hay edición real pendiente: Read fresco → validate_edit → edit → complete_task. Solo si querés descartar trabajo pendiente, escribí literal "confirmo forzar" en tu mensaje y reintentá con {force:true}. No propongo cancelar; propongo completar.`,
@@ -2372,28 +2524,43 @@ class OstackyController {
                 const pendingMsg =
                     pending.length > 0 ? `Te faltan ${pending.length} task(s): ${pending.join(', ')}.` : '';
                 const staleMsg = staleFiles.length > 0 ? `Archivos stale: ${staleFiles.join(', ')}.` : '';
-                const verifMsg =
-                    verificationFailed.length > 0 ? `Verificaciones fallidas: ${verificationFailed.join(', ')}.` : '';
+                const verifMsg = failures.length > 0 ? `Verificaciones fallidas: ${failures.join(', ')}.` : '';
                 const detail = [pendingMsg, staleMsg, verifMsg].filter(Boolean).join(' ');
                 return {
                     error: 'force requires human confirmation - force requiere confirmación humana explícita',
+                    outcome: 'incomplete',
+                    state: this.#state.state,
                     pending,
                     staleFiles: staleFiles.length ? staleFiles : undefined,
-                    verificationFailed: verificationFailed.length ? verificationFailed : undefined,
+                    failures: failures.length ? failures : undefined,
+                    verificationFailed: failures.length ? failures : undefined,
                     current_state: this.#state.state,
                     attempted_transition: 'implementation_complete',
                     suggestion: `${detail} Para forzar el cierre, el USUARIO debe escribir literal "confirmo forzar" en un mensaje NUEVO suyo (el plugin lo registra con timestamp; una frase previa a este aviso no cuenta, y el audit que redacta el agente tampoco) y luego reintentá con {force:true}. Si no querés forzar y es solo stale por refino, llamá refresh_fingerprint({filePath}) y reintentá sin force.`,
                 };
             }
-            const all = [...pending, ...staleFiles, ...verificationFailed].join(',');
-            await this.#audit('FORCE', 'implementation_complete', `forced with pending: ${all}`);
+            // D4: force confirmado NO cierra el run. Registra forced_unverified y deja la
+            // sesión en EXECUTING_*; nunca produce checks_passed ni DONE.
+            const all = [...pending, ...staleFiles, ...failures].join(',');
+            await this.#audit('FORCE', 'implementation_complete', `forced_unverified with pending: ${all}`);
+            return {
+                outcome: 'forced_unverified',
+                forced: true,
+                state: this.#state.state,
+                revision: this.#state.revision,
+                pending: pending.length ? pending : undefined,
+                failures: failures.length ? failures : undefined,
+                message:
+                    'Force registrado: forced_unverified. La sesión permanece en ejecución; no avanza a SYNC ni a DONE. Usá block/abandon para descartar trabajo.',
+            };
         }
         await this.#transition(to);
         await this.#audit('SYNC', 'implementation_complete');
         return {
             state: this.#state.state,
             revision: this.#state.revision,
-            forced: !!force,
+            outcome,
+            forced: false,
             pending: pending.length ? pending : undefined,
         };
     }
@@ -2402,11 +2569,34 @@ class OstackyController {
         this.#load();
         const to = this.#isAllowedTransition(this.#state.state, 'sync_complete');
         if (!to) return this.#makeError(`Cannot complete sync from state ${this.#state.state}`, 'sync_complete');
+        // verifiable-task-closeout: sync NO evade la puerta. Sólo DONE con checks_passed/not_required.
+        const { outcome, pending, staleFiles, failures } = this.#evaluateCloseout();
+        if (outcome !== 'checks_passed' && outcome !== 'not_required') {
+            const pendingMsg = pending.length > 0 ? `Task(s) pendiente(s): ${pending.join(', ')}.` : '';
+            const staleMsg = staleFiles.length > 0 ? `Archivos stale: ${staleFiles.join(', ')}.` : '';
+            const failMsg = failures.length > 0 ? `Fallos: ${failures.join(', ')}.` : '';
+            const detail = [pendingMsg, staleMsg, failMsg].filter(Boolean).join(' ');
+            return {
+                error:
+                    outcome === 'not_covered'
+                        ? 'not_covered - el run no está cubierto por el controlador'
+                        : `incomplete - No puedo cerrar sync: ${detail || 'evidencia incompleta'}`,
+                outcome,
+                state: this.#state.state,
+                pending,
+                staleFiles: staleFiles.length ? staleFiles : undefined,
+                failures: failures.length ? failures : undefined,
+                current_state: this.#state.state,
+                attempted_transition: 'sync_complete',
+                suggestion:
+                    'Completá las tasks y reuní la evidencia observada antes de sync_complete. No hay force para sync: usá block/abandon si querés descartar el run.',
+            };
+        }
         await this.#transition(to);
         await this.#audit('DONE', 'sync_complete');
         // Flush remaining audit entries
         await this.#flushAudit();
-        return { state: this.#state.state, revision: this.#state.revision };
+        return { state: this.#state.state, revision: this.#state.revision, outcome, forced: false };
     }
 
     async block({ reason } = {}) {
@@ -2460,6 +2650,9 @@ class OstackyController {
             fileFingerprints: {},
             expectedTasks: null,
             expectedTaskCount: null,
+            taskVerifications: null,
+            taskVerificationResults: {},
+            closeoutRun: null,
         });
         await this.#audit('INTERPRETATION_PENDING', 'replan', reason || 'no reason');
         return { state: this.#state.state, revision: this.#state.revision };
@@ -2511,6 +2704,13 @@ class OstackyController {
                 this.#state.taskVerifications = Object.keys(verifs).length ? verifs : null;
                 if (!this.#state.taskVerificationResults) this.#state.taskVerificationResults = {};
             } catch {}
+            this.#state.closeoutRun = buildCloseoutRun(
+                null,
+                this.#state.changeId,
+                tasksMdIds,
+                this.#state.expectedTasks,
+                this.#state.taskVerifications
+            );
             await this.#persist();
             await this.#audit(
                 'EXECUTING',
@@ -2529,10 +2729,12 @@ class OstackyController {
             this.#state.expectedTasks = [...taskIds];
             this.#state.expectedTaskCount = taskIds.length;
             this.#state.taskVerifications = null;
+            this.#state.closeoutRun = buildCloseoutRun(null, this.#state.changeId, [], this.#state.expectedTasks, null);
         } else if (typeof taskCount === 'number' && taskCount > 0) {
             this.#state.expectedTasks = null;
             this.#state.expectedTaskCount = taskCount;
             this.#state.taskVerifications = null;
+            this.#state.closeoutRun = buildCloseoutRun(null, this.#state.changeId, [], [], null);
         } else {
             return { error: 'taskIds (array) or taskCount (number) required' };
         }
@@ -3352,7 +3554,18 @@ class OstackyController {
         this.#load();
         if (!taskId) return { error: 'taskId required' };
         const verif = this.#state.taskVerifications?.[taskId];
-        if (!verif) return { ok: true, taskId, reason: 'no verification defined' };
+        if (!verif) {
+            // verifiable-task-closeout 3.2: un run rastreado no-Level 0 exige declaración.
+            const trackedRequiresChecks = !!this.#state.closeoutRun && !!this.#state.level && this.#state.level !== '0';
+            if (trackedRequiresChecks) {
+                return {
+                    ok: false,
+                    taskId,
+                    reason: 'no verification defined for tracked Level 1+ run — declarala con "— verificar:" en tasks.md',
+                };
+            }
+            return { ok: true, taskId, reason: 'no verification defined' };
+        }
         try {
             const info = this.#state.tasks[taskId];
             // Try filePath from param, task, or verification prefix

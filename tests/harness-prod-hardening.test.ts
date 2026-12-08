@@ -298,7 +298,9 @@ describe('4.3 force', () => {
     // La frase en un prompt real del usuario (registrado por el plugin) sí habilita el force.
     const c2 = new OstackyController({ initialState: { ...base, audit: [], lastUserPrompts: ['confirmo forzar'] } as any });
     const res3 = await c2.implementationComplete({ force: true });
-    expect(res3.state).toBe('SYNC');
+    // D4: force confirmado registra forced_unverified y NO cierra el run.
+    expect(res3.outcome).toBe('forced_unverified');
+    expect(res3.state).toBe('EXECUTING_INLINE');
   });
 });
 
@@ -510,7 +512,7 @@ describe('10.6 subagente doble fallo', () => {
     await c2.recordDiscovery({ level: '1+', routeDecisionId: 'r2', snapshot: { symbols: [{ name: 'x', kind: 'fn', file: 'f.ts' }], files: [], callPaths: [], reasoning: { files: ['src/a.ts'], estLines: 10 } } as any });
     await c2.consumeRouteDecision({ decisionId: 'r2', choice: 'SPEC' });
     await c2.specComplete();
-    await c2.recordExecutionAnalysis({ executionDecisionId: 'e2', snapshot: { recommendation: 'SUBAGENT_DRIVEN', reasons: ['clusters'], codegraphUsed: ['x'], taskCount: 5, expectedTaskIds: ['T1','T2','T3','T4','T5'], sharedFiles: {}, fileClusters: [['T1','T2'],['T3','T4'],['T5']], clusterCount: 3, sequentialDeps: [], estLines: 50, hasExplicitContract: true, filesPerTask: {} } as any });
+    await c2.recordExecutionAnalysis({ executionDecisionId: 'e2', snapshot: { recommendation: 'SUBAGENT_DRIVEN', reasons: ['clusters'], codegraphUsed: ['x'], taskCount: 5, expectedTaskIds: ['T1','T2','T3','T4','T5'], taskVerifications: { T1: 'file:T1.txt contiene content-T1', T2: 'file:T2.txt contiene content-T2', T5: 'file:T5.txt contiene content-T5' }, sharedFiles: {}, fileClusters: [['T1','T2'],['T3','T4'],['T5']], clusterCount: 3, sequentialDeps: [], estLines: 50, hasExplicitContract: true, filesPerTask: {} } as any });
     await c2.consumeExecutionDecision({ decisionId: 'e2', mode: 'SUBAGENT_DRIVEN' });
     // Use distinct files per task with correct fingerprint (let controller compute)
     for (const tid of ['T1','T2','T5']) {
@@ -563,7 +565,9 @@ describe('11.2 progresión visible post-INLINE', () => {
     await c.recordDiscovery({ level: '1+', routeDecisionId: 'r', snapshot: { symbols: [{ name: 'x', kind: 'fn', file: 'f.ts' }], files: [], callPaths: [], reasoning: { files: ['src/a.ts'], estLines: 10 } } as any });
     await c.consumeRouteDecision({ decisionId: 'r', choice: 'SPEC' });
     await c.specComplete();
-    await c.recordExecutionAnalysis({ executionDecisionId: 'e', snapshot: { recommendation: 'INLINE', reasons: ['test'], codegraphUsed: ['x'], taskCount: 7, expectedTaskIds: ['T1','T2','T3','T4','T5','T6','T7'], sharedFiles: {}, fileClusters: [], clusterCount: 1, sequentialDeps: [], estLines: 70, hasExplicitContract: true, filesPerTask: {} } as any });
+    const checks7: any = {};
+    for (let i=1;i<=7;i++) checks7[`T${i}`] = `file:prog${i}.txt contiene c${i}`;
+    await c.recordExecutionAnalysis({ executionDecisionId: 'e', snapshot: { recommendation: 'INLINE', reasons: ['test'], codegraphUsed: ['x'], taskCount: 7, expectedTaskIds: ['T1','T2','T3','T4','T5','T6','T7'], taskVerifications: checks7, sharedFiles: {}, fileClusters: [], clusterCount: 1, sequentialDeps: [], estLines: 70, hasExplicitContract: true, filesPerTask: {} } as any });
     await c.consumeExecutionDecision({ decisionId: 'e', mode: 'INLINE' });
     for (let i=1;i<=7;i++) {
       const p = join(tmp, `prog${i}.txt`);
@@ -584,7 +588,9 @@ describe('11.2 progresión visible post-INLINE', () => {
     await c.recordDiscovery({ level: '1+', routeDecisionId: 'r', snapshot: { symbols: [{ name: 'x', kind: 'fn', file: 'f.ts' }], files: [], callPaths: [], reasoning: { files: ['src/a.ts'], estLines: 10 } } as any });
     await c.consumeRouteDecision({ decisionId: 'r', choice: 'SPEC' });
     await c.specComplete();
-    await c.recordExecutionAnalysis({ executionDecisionId: 'e', snapshot: { recommendation: 'INLINE', reasons: ['test'], codegraphUsed: ['x'], taskCount: 7, expectedTaskIds: ['T1','T2','T3','T4','T5','T6','T7'], sharedFiles: {}, fileClusters: [], clusterCount: 1, sequentialDeps: [], estLines: 70, hasExplicitContract: true, filesPerTask: {} } as any });
+    const checks6: any = {};
+    for (let i=1;i<=7;i++) checks6[`T${i}`] = `file:prog6_${i}.txt contiene c${i}`;
+    await c.recordExecutionAnalysis({ executionDecisionId: 'e', snapshot: { recommendation: 'INLINE', reasons: ['test'], codegraphUsed: ['x'], taskCount: 7, expectedTaskIds: ['T1','T2','T3','T4','T5','T6','T7'], taskVerifications: checks6, sharedFiles: {}, fileClusters: [], clusterCount: 1, sequentialDeps: [], estLines: 70, hasExplicitContract: true, filesPerTask: {} } as any });
     await c.consumeExecutionDecision({ decisionId: 'e', mode: 'INLINE' });
     for (let i=1;i<=6;i++) {
       const p = join(tmp, `prog6_${i}.txt`);

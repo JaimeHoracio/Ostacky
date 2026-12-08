@@ -11,7 +11,17 @@ beforeEach(async () => { tmp = mkdtempSync(TMP_PREFIX); ({ OstackyController } =
 afterEach(() => { if (existsSync(tmp)) rmSync(tmp, { recursive: true, force: true }); });
 
 function baseState(state: string) {
-  return { state, tasks: {}, expectedTasks: ['T1'], expectedTaskCount: 1, audit: [], auditSeq: 0 } as any;
+  // verifiable-task-closeout: el cierre exige la lista fijada al registrar el run.
+  // Este fixture no tiene tasks.md; registra inline para probar refresh sin ruido.
+  return {
+    state,
+    tasks: {},
+    expectedTasks: ['T1'],
+    expectedTaskCount: 1,
+    closeoutRun: { changeId: null, source: 'inline', taskIds: ['T1'], checks: {} },
+    audit: [],
+    auditSeq: 0,
+  } as any;
 }
 
 describe('refresh_fingerprint: revalidación sin churn', () => {

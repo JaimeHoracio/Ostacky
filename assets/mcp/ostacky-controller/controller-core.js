@@ -26,6 +26,7 @@ export const STATES = Object.freeze({
   SYNC: "SYNC",
   DONE: "DONE",
   BLOCKED: "BLOCKED",
+  ABANDONED: "ABANDONED",
 });
 
 export const TRANSITIONS = {
@@ -77,13 +78,14 @@ export const TRANSITIONS = {
   ],
   BLOCKED: [
     { via: "replan", to: "INTERPRETATION_PENDING" },
-    { via: "abandon", to: "DONE" },
+    { via: "abandon", to: "ABANDONED" },
   ],
   SYNC: [
     { via: "sync_complete", to: "DONE" },
     { via: "block", to: "BLOCKED" },
   ],
   DONE: [],
+  ABANDONED: [],
 };
 
 export const TERMINAL_STATES = Object.freeze([
@@ -91,6 +93,7 @@ export const TERMINAL_STATES = Object.freeze([
   STATES.CLARIFICATION_PENDING,
   STATES.BLOCKED,
   STATES.DONE,
+  STATES.ABANDONED,
 ]);
 
 export const DEFAULT_STATE = {
@@ -112,6 +115,9 @@ export const DEFAULT_STATE = {
   expectedTaskCount: null,
   taskVerifications: null,
   taskVerificationResults: {},
+  // verifiable-task-closeout: lista de tareas y declaraciones fijadas al registrar el run.
+  // { changeId, source: 'tasks.md'|'inline'|'superpowers'|'none', taskIds, checks: Record<string,string> }
+  closeoutRun: null,
   auditSeq: 0,
   degraded: false,
   schemaVersion: 2,

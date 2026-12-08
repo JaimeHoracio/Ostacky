@@ -213,3 +213,91 @@ describe('harden-task-integrity: completeTask unified hard gate', () => {
         expect(res.status).toBe('COMPLETED');
     });
 });
+
+describe('verifiable-task-closeout: puerta común en los cierres', () => {
+    it('syncComplete con tarea pendiente no llega a DONE', async () => {
+        const statePath = join(tmp, '.opencode', 'ostacky-state.json');
+        mkdirSync(join(tmp, '.opencode'), { recursive: true });
+        const c = new OstackyController({
+            statePath,
+            initialState: {
+                state: 'SYNC',
+                level: '1+',
+                tasks: {},
+                closeoutRun: { changeId: null, source: 'inline', taskIds: ['T1'], checks: {} },
+                audit: [],
+                auditSeq: 0,
+            } as any,
+        });
+        const res: any = await c.syncComplete();
+        expect(res.outcome).toBe('incomplete');
+        expect(res.pending).toContain('T1');
+        expect(res.state).toBe('SYNC');
+    });
+
+    it('Level 0 DIRECT sin tareas: no cambia (not_required)', async () => {
+        const statePath = join(tmp, '.opencode', 'ostacky-state.json');
+        mkdirSync(join(tmp, '.opencode'), { recursive: true });
+        const c = new OstackyController({
+            statePath,
+            initialState: {
+                state: 'EXECUTING_INLINE',
+                level: '0',
+                routeChoice: 'DIRECT',
+                tasks: {},
+                closeoutRun: { changeId: null, source: 'none', taskIds: [], checks: {} },
+                audit: [],
+                auditSeq: 0,
+            } as any,
+        });
+        const v: any = await c.verifyTask({ taskId: 'T1' });
+        expect(v.ok).toBe(true);
+        expect(v.reason).toBe('no verification defined');
+    });
+
+    it('Level 1+ rastreado: verifyTask sin declaración no es OK', async () => {
+        const statePath = join(tmp, '.opencode', 'ostacky-state.json');
+        mkdirSync(join(tmp, '.opencode'), { recursive: true });
+        const c = new OstackyController({
+            statePath,
+            initialState: {
+                state: 'EXECUTING_INLINE',
+                level: '1+',
+                tasks: {},
+                closeoutRun: { changeId: null, source: 'inline', taskIds: ['T1'], checks: {} },
+                audit: [],
+                auditSeq: 0,
+            } as any,
+        });
+        const v: any = await c.verifyTask({ taskId: 'T1' });
+        expect(v.ok).toBe(false);
+        expect(v.reason).toContain('no verification defined');
+    });
+
+    it('BLOCKED --abandon--> ABANDONED, no DONE (D6)', async () => {
+        const statePath = join(tmp, '.opencode', 'ostacky-state.json');
+        mkdirSync(join(tmp, '.opencode'), { recursive: true });
+        const c = new OstackyController({
+            statePath,
+            initialState: { state: 'BLOCKED', tasks: {}, audit: [], auditSeq: 0 } as any,
+        });
+        const res: any = await c.abandon({ reason: 'descarto el run' });
+        expect(res.error).toBeUndefined();
+        expect(res.state).toBe('ABANDONED');
+        const audit = await c.getAudit({ limit: 5 });
+        expect(audit.some((e: any) => e.phase === 'ABANDONED' && e.decision === 'abandon')).toBe(true);
+    });
+
+    it('EXECUTING --block--> BLOCKED --abandon--> ABANDONED (flujo completo D6)', async () => {
+        const statePath = join(tmp, '.opencode', 'ostacky-state.json');
+        mkdirSync(join(tmp, '.opencode'), { recursive: true });
+        const c = new OstackyController({
+            statePath,
+            initialState: { state: 'EXECUTING_INLINE', tasks: {}, audit: [], auditSeq: 0 } as any,
+        });
+        const blocked: any = await c.block({ reason: 'freno' });
+        expect(blocked.state).toBe('BLOCKED');
+        const res: any = await c.abandon({ reason: 'descarto' });
+        expect(res.state).toBe('ABANDONED');
+    });
+});

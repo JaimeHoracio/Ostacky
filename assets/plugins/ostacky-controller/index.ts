@@ -633,6 +633,9 @@ export function marksDiscovery(toolName: string): boolean {
 }
 
 /** Bloqueos consecutivos de glob/grep tras los que se pide decisión al usuario (D7). */
+/** Cap de seguridad para `shellRuns`: una entrada por comando normalizado declarado. */
+export const MAX_SHELL_RUNS = 200
+
 export const DISCOVERY_LOOP_THRESHOLD = 3
 export const ENGRAM_DEGRADED_TTL_MIN_DEFAULT = 10
 
@@ -904,6 +907,21 @@ export function isShellPathExempt(p: string, directory: string, freshState: any)
     }
   } catch {}
   return false
+}
+
+/**
+ * verifiable-task-closeout D3: retiene la ÚLTIMA corrida por comando normalizado.
+ * Reemplaza la ventana global de 25: con muchas corridas, la evidencia de un check
+ * temprano no se desaloja porque cada comando declarado conserva su última corrida.
+ * `max` es un cap de seguridad, no la política de retención.
+ */
+export function retainShellRun(prev: any[], run: any, max = MAX_SHELL_RUNS): any[] {
+  const key = normalizeTestCommand(run?.cmd)
+  // key === "" significa "no normalizable": no puede agruparse con otro comando distinto.
+  const base = Array.isArray(prev) ? [...prev] : []
+  const kept = key === "" ? base : base.filter((r: any) => normalizeTestCommand(r?.cmd) !== key)
+  kept.push(run)
+  return kept.slice(-max)
 }
 
 /** Comandos `test:` declarados en taskVerifications, tal cual (el matching los normaliza). */
@@ -1752,7 +1770,9 @@ export default {
               // marca que el exit registrado es el del pager, no el del test.
               const run = isMaskedExitCommand(ev.cmd) ? { ...ev, maskedExit: true } : ev
               const prev = Array.isArray((s as any).shellRuns) ? (s as any).shellRuns : []
-              ;(s as any).shellRuns = [...prev, run].slice(-25)
+              // verifiable-task-closeout D3: retener la última corrida por comando
+              // normalizado declarado (ver retainShellRun).
+              ;(s as any).shellRuns = retainShellRun(prev, run)
               owned.push("shellRuns")
             }
             if (mutating) {

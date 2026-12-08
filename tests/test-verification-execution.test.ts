@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OstackyController, findTestEvidence } from "../assets/mcp/ostacky-controller/index.js";
-import { isMutatingTool, isShellMutation, shellEvidence } from "../assets/plugins/ostacky-controller/index.ts";
+import { isMutatingTool, isShellMutation, retainShellRun, shellEvidence } from "../assets/plugins/ostacky-controller/index.ts";
 import { isMaskedExitCommand, normalizeTestCommand } from "../src/controller-core.ts";
 
 const TMP_PREFIX = join(tmpdir(), "ostacky-test-evidence-");
@@ -314,5 +314,53 @@ describe("complete_task: la evidencia se exige de punta a punta", () => {
         const integrity: any = await c.verifyIntegrity();
         expect(integrity.ok).toBe(false);
         expect(integrity.verificationFailed?.join(" ")).toContain("anterior a la última edición");
+    });
+});
+
+describe("retainShellRun: la evidencia de un check temprano sobrevive a runs largos (D3)", () => {
+    const A = "bun test tests/a.test.ts";
+    const B = "bun test tests/b.test.ts";
+
+    it("conserva la última corrida por comando normalizado aunque haya muchas otras", () => {
+        let runs: any[] = retainShellRun([], run(A, 0, 1_000));
+        for (let i = 0; i < 60; i++) {
+            runs = retainShellRun(runs, run(`bun test tests/other-${i}.test.ts`, i === 59 ? 3 : 0, 2_000 + i));
+        }
+        expect(runs.length).toBeLessThanOrEqual(200);
+        expect(runs.some((r) => normalizeTestCommand(r.cmd) === A)).toBe(true);
+        const ev = findTestEvidence({ runs, cmd: A, lastMutationTs: 500 });
+        expect(ev.ok).toBe(true);
+    });
+
+    it("la última corrida del mismo comando reemplaza a la anterior, aunque cambie la forma", () => {
+        let runs = retainShellRun([], run(A, 0, 1_000));
+        runs = retainShellRun(runs, run(`cd /repo && ${A} 2>&1`, 1, 2_000));
+        expect(runs.filter((r) => normalizeTestCommand(r.cmd) === A)).toHaveLength(1);
+        // La corrida vigente es la roja: findTestEvidence no rescata la verde vieja.
+        expect(findTestEvidence({ runs, cmd: A, lastMutationTs: 500 }).ok).toBe(false);
+        expect(findTestEvidence({ runs, cmd: A, lastMutationTs: 500 }).reason).toContain("exit 1");
+    });
+
+    it("comandos no normalizables no se agrupan entre sí (no se pisan)", () => {
+        let runs = retainShellRun([], run(`${A} || true`, 0, 1_000));
+        runs = retainShellRun(runs, run(`${B} || true`, 0, 2_000));
+        expect(runs).toHaveLength(2);
+    });
+
+    it("respeta el cap de seguridad", () => {
+        let runs: any[] = [];
+        for (let i = 0; i < 250; i++) runs = retainShellRun(runs, run(`bun test tests/n-${i}.test.ts`, 0, i), 10);
+        expect(runs).toHaveLength(10);
+        expect(runs[runs.length - 1].cmd).toContain("n-249");
+    });
+
+    it("paridad plugin→MCP: con muchos checks, el gate del MCP ve el primero y el último", () => {
+        const cmds = Array.from({ length: 30 }, (_, i) => `bun test tests/s${i}.test.ts`);
+        let runs: any[] = [];
+        for (let i = 0; i < cmds.length; i++) runs = retainShellRun(runs, run(cmds[i], 0, 1_000 + i));
+        expect(findTestEvidence({ runs, cmd: cmds[0], lastMutationTs: 0 }).ok).toBe(true);
+        expect(findTestEvidence({ runs, cmd: cmds[cmds.length - 1], lastMutationTs: 0 }).ok).toBe(true);
+        // La mutación posterior a todas vence a ambas.
+        expect(findTestEvidence({ runs, cmd: cmds[0], lastMutationTs: 9_000 }).ok).toBe(false);
     });
 });
