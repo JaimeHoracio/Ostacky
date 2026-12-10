@@ -22,14 +22,8 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { SENSITIVE_DEFAULT, BASH_SENSITIVE_RE, isSensitive, extractPathsFromBash } from "./security.ts"
 import { classifyIntent } from "./tiered.ts"
-import { contextTokens as normalizeContextTokens, loadCompactConfig, COMPACT_DEFAULTS } from "./compaction-threshold.ts"
-import {
-  assistBlocksTools, assistInit, compactionEnded, compactionFailed, compactionStarted,
-  continueSession, isSafePointState, markAsked, recordMeasurement, requestCompaction, shouldAsk, type AssistState,
-} from "./compaction-assist.ts"
 import {
   checkBinding, readIndex, slotPath as slotFilePath, handoffFallbackPath,
-  clearCompactOptOut, hasCompactOptOut, recordCompactOptOut,
 } from "./session-store.ts"
 import { STATES, TRANSITIONS, DEFAULT_STATE, normalizeTestCommand, isMaskedExitCommand } from "./controller-core.ts"
 
@@ -38,9 +32,6 @@ import { STATES, TRANSITIONS, DEFAULT_STATE, normalizeTestCommand, isMaskedExitC
 const MAX_STATE_FILE_SIZE = 2 * 1024 * 1024
 const PING_INTERVAL_MS = 60_000
 const IDLE_THRESHOLD_MS = 45_000
-/** Centinela del prompt inyectado por la compactación asistida: evita re-procesarlo como prompt de usuario. */
-const COMPACT_ASK_SENTINEL = "[ostacky-compact-question]"
-
 // DEFAULT_STATE imported from controller-core.ts
 
 // ─── Scope (global vs local) ─────────────────────────────────────────────────
@@ -1013,84 +1004,6 @@ export default {
         persistState(directory, st, ["audit"], sid)
       } catch {}
     }
-    // Compactación asistida (compaction-assisted-threshold): estado por sesión de la
-    // máquina pura de ./compaction-assist.ts. Reemplaza el conteo acumulado anterior:
-    // cada `session.step.ended` REEMPLAZA la medición (no suma) y `stale` la invalida
-    // tras compactar.
-    const compactAssistBySession = new Map<string, AssistState>()
-    // Config del controller: process.env > .opencode/ostacky-controller.json >
-    // ~/.config/opencode/ostacky-controller.json > defaults (desactivado).
-    // No se usa el bloque `environment` del MCP: no llega al proceso del plugin.
-    const compactConfig = (() => {
-      try {
-        return loadCompactConfig(directory)
-      } catch (err) {
-        return {
-          cfg: { enabled: false, mode: "off" as const, threshold: COMPACT_DEFAULTS.threshold },
-          origin: "default" as const,
-          warnings: [`config: no se pudo leer (${String((err as Error)?.message ?? err)})`],
-          paths: { project: "", global: "" },
-        }
-      }
-    })()
-    let compactWarningsFlushed = false
-
-    // Índice de sesiones (mismo ancla que resolveStatePath) para el opt-out persistente.
-    const compactIndexDir = dirname(getStatePath(directory))
-    const compactEnabled = () => compactConfig.cfg.enabled && compactConfig.cfg.mode !== "off"
-    const compactStateFor = (sid: string): AssistState => compactAssistBySession.get(sid) ?? assistInit()
-    const setCompactState = (sid: string, next: AssistState): void => { compactAssistBySession.set(sid, next) }
-    const compactOptedOut = (sid: string): boolean => {
-      try { return hasCompactOptOut(compactIndexDir, sid) } catch { return false }
-    }
-    /** Aviso en el audit del controller (mismo formato que el MCP: id/ts/phase/decision/reasoning). */
-    const compactAudit = (sid: string | null, decision: string, reasoning: string, phase: string = "WARN"): void => {
-      try {
-        const st = readState(directory, sid)
-        if (!st) return
-        const audit: any[] = Array.isArray(st.audit) ? st.audit : []
-        st.audit = [...audit, { id: `aud-${Date.now()}-${audit.length}`, ts: Date.now(), phase, decision, reasoning: String(reasoning).slice(0, 300) }].slice(-200)
-        persistState(directory, st, ["audit"], sid)
-      } catch {}
-    }
-    /** Los avisos de configuración se registran una vez, cuando ya hay state donde escribirlos. */
-    const flushCompactWarnings = (sid: string | null): void => {
-      if (compactWarningsFlushed || compactConfig.warnings.length === 0) return
-      try {
-        const st = readState(directory, sid)
-        if (!st) return
-        compactWarningsFlushed = true
-        for (const w of compactConfig.warnings.slice(0, 3)) {
-          try { console.warn(`[ostacky] compact-config: ${w}`) } catch {}
-          compactAudit(sid, "compact-config", w)
-        }
-      } catch {}
-    }
-    /**
-     * Pregunta única al usuario. En V2 no hay canal TUI desde el plugin, así que la
-     * pregunta viaja como prompt con centinela y el agente la relaya una sola vez.
-     * La respuesta se registra por el camino explícito `ostacky_compact_decision`.
-     */
-    const askCompaction = async (sid: string): Promise<void> => {
-      const st = compactStateFor(sid)
-      const cfg = compactConfig.cfg
-      setCompactState(sid, markAsked(st))
-      compactAudit(sid, "compact-question", `tokens=${st.tokens} threshold=${cfg.threshold} origin=${compactConfig.origin}`)
-      const text = `${COMPACT_ASK_SENTINEL} El contexto de esta sesión llegó a ${st.tokens} tokens (umbral estimado ${cfg.threshold}; es una estimación de contexto, no el límite del modelo).\n` +
-        `Preguntale al usuario UNA sola vez, en una sola pregunta, con estas dos opciones:\n` +
-        `1) Compactar — se resume el contexto ahora y seguimos en la misma sesión.\n` +
-        `2) Continuar — seguimos sin compactar; no se vuelve a preguntar hasta que el contexto cruce el umbral de nuevo.\n` +
-        `Si además pide no volver a ser preguntado, usá la opción opt-out.\n` +
-        `Cuando responda, llamá ostacky_compact_decision({ decision: "compact" | "continue" | "opt-out" }).\n` +
-        `Mientras la decisión esté pendiente, las escrituras y la ejecución quedan bloqueadas.`
-      try {
-        await ctx.session.prompt({ sessionID: sid, text })
-      } catch (err) {
-        // Sin pregunta no debe quedar un bloqueo huérfano: se libera y se audita.
-        setCompactState(sid, continueSession(st))
-        compactAudit(sid, "compact-question-failed", String((err as Error)?.message ?? err))
-      }
-    }
     // ─── Heartbeat ping — evita sensación de trancado en tareas largas ──
     let pingInterval: ReturnType<typeof setInterval> | null = null
 
@@ -1147,9 +1060,6 @@ export default {
     await ctx.session.hook("prompt", (event) => {
       const sessionId: string = event.sessionID ?? "default"
       const text = (event.prompt.text ?? "").trim()
-      // La pregunta de compactación viaja como prompt propio: no es texto del usuario,
-      // no debe registrarse ni recibir hints (evita que el centinela se retroalimente).
-      if (text.startsWith(COMPACT_ASK_SENTINEL)) return
       const state = readState(directory)
       // task-verification-integrity D4: registrar el texto ORIGINAL del usuario (antes de los
       // hints de abajo) para que `implementation_complete({force:true})` se apoye en evidencia
@@ -1201,9 +1111,6 @@ export default {
           if (hint) event.prompt.text = (event.prompt.text ?? "") + hint
         } catch {}
       }
-      // Compactación asistida: la pregunta ya no viaja como hint acá. Se plantea una
-      // sola vez en un punto seguro (`session.idle`) y bloquea hasta la respuesta.
-      flushCompactWarnings(sessionId)
     })
 
     // ── Hard gates before any tool ──
@@ -1255,23 +1162,6 @@ export default {
         }
       } else if (freshState) {
         lastCheck = nextPendingGateCache(freshState.revision, foreignPendingOwner)
-      }
-
-      // ── 1.5) Compactación asistida: decisión pendiente bloquea escrituras y ejecución ──
-      // La respuesta se registra por el camino explícito del plugin: `ostacky_compact_decision`.
-      // No se parsea el texto del usuario ni se crea un gate nuevo: es el mismo hook.
-      if (compactEnabled() && sessionId && sessionId !== "default") {
-        const assist = compactAssistBySession.get(sessionId)
-        if (assist && assistBlocksTools(assist)) {
-          const isDecisionTool = tool.includes("ostacky_compact_decision")
-          const codeStr = typeof (args as any)?.code === "string" ? (args as any).code : ""
-          const executeWithDecision = tool === "execute" && codeStr && codeStr.includes("ostacky_compact_decision")
-          const isMutating = ["edit", "write", "patch", "multiedit", "apply_patch", "shell", "bash", "task", "delegate"].some((t) => tool === t || tool.startsWith(t + "_"))
-          // Las lecturas y las tools de observabilidad pasan libremente mientras se decide.
-          if (isMutating && !isDecisionTool && !executeWithDecision) {
-            throw new Error("BLOCKED: decisión de compactación pendiente — respondé Compactar o Continuar con ostacky_compact_decision antes de editar o ejecutar") // gate de compactación
-          }
-        }
       }
 
       // ── 1.6) Engram soft gate (auditable, no BLOCK) — refuerza SHALL 1 de ostacky.md ──
@@ -1891,48 +1781,6 @@ export default {
           return jsonContent({ deprecated: true, hint: "plugin enforces" })
         },
       })
-      // Camino explícito de respuesta a la pregunta de compactación (no se parsea
-      // el texto del usuario): Compactar llama a la API nativa y espera el evento
-      // `session.compaction.ended`; Continuar/opt-out liberan el gate.
-      editor.add({
-        name: "ostacky_compact_decision",
-        description: "Responder la pregunta de compactación asistida (compact | continue | opt-out)",
-        input: {
-          type: "object",
-          properties: { decision: { type: "string", enum: ["compact", "continue", "opt-out"] } },
-          required: ["decision"],
-          additionalProperties: false,
-        },
-        execute: async (input: any, toolCtx?: unknown) => {
-          const sid = toolSessionId(toolCtx)
-          if (!sid) {
-            return jsonContent({ error: "identity_unavailable", hint: "Sin sessionID no hay decisión que registrar." })
-          }
-          const decision = String(input?.decision ?? "").trim()
-          const assist = compactStateFor(sid)
-          if (decision === "continue" || decision === "opt-out") {
-            if (decision === "opt-out") {
-              try { recordCompactOptOut(compactIndexDir, sid, Date.now()) } catch {}
-            }
-            setCompactState(sid, continueSession(assist))
-            compactAudit(sid, `compact-${decision}`, `user confirmed: ${decision} tokens=${assist.tokens}`, "CONFIRMATION")
-            return jsonContent({ decision, gate: "released", askAgain: decision === "continue" ? "al próximo cruce del umbral" : "nunca en esta sesión" })
-          }
-          if (decision === "compact") {
-            setCompactState(sid, requestCompaction(assist, Date.now()))
-            try {
-              await ctx.session.compact({ sessionID: sid })
-              compactAudit(sid, "compact-requested", `tokens=${assist.tokens}`)
-              return jsonContent({ decision, state: "compacting", note: "Se considera terminada al recibir session.compaction.ended." })
-            } catch (err: any) {
-              setCompactState(sid, compactionFailed(assist, err, Date.now()))
-              compactAudit(sid, "compact-failed", String(err?.message ?? err))
-              return jsonContent({ decision, state: "idle", error: String(err?.message ?? err) })
-            }
-          }
-          return jsonContent({ error: "invalid_decision", allowed: ["compact", "continue", "opt-out"] })
-        },
-      })
     })
 
     const eventController = new AbortController()
@@ -1953,64 +1801,6 @@ export default {
             engramContextByRequest.delete(sid)
             engramSearchByRequest.delete(sid)
             engramDownBySession.delete(sid)
-            compactAssistBySession.delete(sid)
-            // El opt-out es por sesión: si la sesión desaparece, no se conserva.
-            try { clearCompactOptOut(compactIndexDir, sid) } catch {}
-          }
-        }
-        // Medición V2 (contrato `session.step.ended`, no `session.next.step.ended`):
-        // el payload trae `tokens: { input, output, reasoning, cache }` del paso. Se
-        // REEMPLAZA la medición (nunca se suma) y se marca `stale: false`.
-        if (event.type === "session.step.ended") {
-          try {
-            const data: any = event.data ?? {}
-            const sid = (data.sessionID ?? data.session_id) as string | undefined
-            if (sid) {
-              // provider puede faltar en el payload: normalizeContextTokens cae al camino conservador (proveedor desconocido)
-              const provider = data.providerID ?? data.provider ?? data.model?.providerID
-              const normalized = normalizeContextTokens(data.tokens ?? {}, provider)
-              setCompactState(sid, recordMeasurement(compactStateFor(sid), { tokens: normalized, now: Date.now() })) // measurement replaced, never summed
-            }
-          } catch {}
-        }
-        // Punto seguro: el turno terminó. Ahí se plantea la pregunta (una sola vez).
-        if (event.type === "session.idle") {
-          try {
-            const sid = (event.data as any)?.sessionID as string | undefined
-            if (sid && compactEnabled()) {
-              const assist = compactStateFor(sid)
-              if (shouldAsk(assist, {
-                threshold: compactConfig.cfg.threshold,
-                enabled: compactEnabled(),
-                optOut: compactOptedOut(sid),
-                cooldownMs: COMPACT_DEFAULTS.cooldownMs,
-                now: Date.now(),
-                // Tarea en curso (EXECUTING_*) = no es punto seguro: se difiere al próximo idle.
-                safePoint: isSafePointState(readState(directory, sid)?.state ?? null),
-              })) {
-                void askCompaction(sid).catch(() => {})
-              }
-            }
-          } catch {}
-        }
-        if (event.type === "session.compaction.started") {
-          const sid = (event.data as any)?.sessionID as string | undefined
-          if (sid) setCompactState(sid, compactionStarted(compactStateFor(sid), Date.now()))
-        }
-        if (event.type === "session.compaction.ended") {
-          const sid = (event.data as any)?.sessionID as string | undefined
-          if (sid) {
-            // La medición previa ya no describe el contexto: `stale`, nunca `tokens: 0`.
-            setCompactState(sid, compactionEnded(compactStateFor(sid))) // session.compaction.ended
-            compactAudit(sid, "compact-ended", "medición stale hasta el próximo step") // liberado en compaction.ended
-          }
-        }
-        if (event.type === "session.compaction.failed") {
-          const sid = (event.data as any)?.sessionID as string | undefined
-          if (sid) {
-            const err = (event.data as any)?.error
-            setCompactState(sid, compactionFailed(compactStateFor(sid), err, Date.now()))
-            compactAudit(sid, "compact-failed", String((err as any)?.message ?? err ?? "compactación fallida"))
           }
         }
       }
@@ -2034,8 +1824,7 @@ export default {
         const tmp = `${fallbackPath}.tmp.${process.pid}`
         writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf-8")
         renameSync(tmp, fallbackPath)
-        // Este hook NO libera la compactación: el fin lo marca solo `session.compaction.ended`
-        // (spec compaction-assist: "terminada solo al recibir session.compaction.ended").
+        // Hook nativo de handoff: persiste el fallback cuando OpenCode compacta.
       } catch {}
     })
 

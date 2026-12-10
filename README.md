@@ -172,29 +172,6 @@ Engram y CodeGraph viven en `.opencode/tools/<herramienta>/bin/` y se exponen co
 - Patrones sensibles configurables: `OSTACKY_SENSITIVE_PATTERNS="**/.env*,**/.secrets/**" bunx ostacky doctor` (allowlist: `.env.example/.template/.sample`). Fuente única en `src/security.ts`; verificá con `npx ostacky doctor`.
 - Orden de discovery (Engram → CodeGraph → Glob/Grep → Read): Glob y Grep sobre código exigen un `codegraph_explore` previo que cubra su directorio; Engram nunca bloquea salvo ediciones de nivel 1+ sin `mem_search`. `OSTACKY_ENGRAM_DEGRADED_TTL_MIN` (default `10`) define cuánto dura "Engram caído" antes de volver a exigir memoria en ediciones 1+.
 
-## Compactación asistida (experimental, opt-in)
-
-Desactivada por defecto. Cuando se activa, el plugin mide el contexto de cada paso y, al cruzar el umbral, hace **una sola pregunta** en un punto seguro: **Compactar** (resume el contexto ahora, misma sesión) o **Continuar** (sigue sin compactar hasta el próximo cruce). Las sesiones pueden optar por no volver a ser preguntadas.
-
-Configuración, por prioridad (`process.env` > proyecto > global > default):
-
-1. `OSTACKY_COMPACT_ENABLED=true` (variable de entorno).
-2. `.opencode/ostacky-controller.json` del proyecto.
-3. `~/.config/opencode/ostacky-controller.json` (o `$OPENCODE_CONFIG_DIR` / `$XDG_CONFIG_HOME`).
-
-```json
-{ "compaction": { "enabled": true, "mode": "warn", "threshold": 120000 } }
-```
-
-| Variable | Default | Descripción |
-|---|---|---|
-| `OSTACKY_COMPACT_ENABLED` | `false` | Interruptor maestro. Solo `true` activa; cualquier otro valor desactiva. |
-| `OSTACKY_COMPACT_MODE` | `warn` | `off` \| `warn` \| `auto` (reservado). `off` equivale a desactivado. |
-| `OSTACKY_COMPACT_THRESHOLD` | `120000` | Umbral de contexto estimado, igual para todas las sesiones. |
-| `OSTACKY_COMPACT_MODEL` | (vacío) | `providerID/modelID` opcional para resumir; vacío = modelo de la sesión. |
-
-El umbral es fijo y el mismo para todos los modelos; no depende de la ventana de contexto. La medición es una **estimación de contexto** por paso (`input` + `cache` normalizado por proveedor), no el límite del modelo. `doctor` muestra el valor aplicado y su origen. Los subagentes se cuentan por separado.
-
 ## Licencia
 
 MIT

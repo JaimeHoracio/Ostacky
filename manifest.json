@@ -34,7 +34,7 @@
       "description": "Máquina de estados persistida con @modelcontextprotocol/server SDK. v0.11.4: 22 tools (incluye set_handoff, get_handoff, clear_handoff, get_available_transitions funcional). Bugfixes: consecutiveFailures real, lastHandoff state, defaultChoice persistido. Robustez: degraded mode automático tras 3 fallos, persistence condicional para Nivel 0, prune de skills obsoletas.",
       "version": "0.11.4",
       "sha256": "fa1dda1eb1e540f6dafde31298938cb83fab8d75577683983da7a1ea8816eb40",
-      "sourceSha256": "d2c6216e4b9051af72686e6ba2e02ab461fc2abac5a9ed302caae2a022725538"
+      "sourceSha256": "7178ff0903777cf3a7d30a1d5aa74adf4ef1ecc8d4ed46637267b03435c4d538"
     },
     {
       "name": "openspec",
