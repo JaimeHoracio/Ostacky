@@ -456,6 +456,53 @@ function isValidTaskId(taskId) {
     return typeof taskId === 'string' && /^[a-zA-Z0-9-_.\/:]+$/.test(taskId);
 }
 
+/** Limpia un mapa taskId -> declaración; descarta IDs/declaraciones inválidas. */
+function cleanCheckMap(input) {
+    const out = {};
+    if (input && typeof input === 'object') {
+        for (const [tid, v] of Object.entries(input)) {
+            if (isValidTaskId(tid) && typeof v === 'string' && v.trim()) out[tid] = v.trim();
+        }
+    }
+    return out;
+}
+
+/**
+ * fix-executing-inline-stuck: fusión no destructiva de declaraciones.
+ * `incoming` gana por ID sobre `previous`; los IDs de `previous` ausentes en
+ * `incoming` se conservan (registrar de nuevo nunca pisa checks ya fijados).
+ * Si `ids` no está vacío, el resultado se limita a ese conjunto.
+ */
+function mergeCloseoutChecks(previous, incoming, ids) {
+    const allowed = Array.isArray(ids) && ids.length > 0 ? new Set(ids) : null;
+    const merged = {};
+    for (const [tid, v] of Object.entries(cleanCheckMap(previous))) {
+        if (!allowed || allowed.has(tid)) merged[tid] = v;
+    }
+    for (const [tid, v] of Object.entries(cleanCheckMap(incoming))) {
+        if (!allowed || allowed.has(tid)) merged[tid] = v;
+    }
+    return merged;
+}
+
+/** IDs cuyo check cambia de valor entre `previo` y `fusionado` (para auditar el override). */
+function changedCheckDeclarations(previous, merged) {
+    const prev = cleanCheckMap(previous);
+    const next = cleanCheckMap(merged);
+    return Object.keys(next).filter((tid) => prev[tid] && prev[tid] !== next[tid]);
+}
+
+/**
+ * IDs con check en `previo` que no sobreviven en `fusionado` (salieron del run
+ * vigente). Omitir un ID en el mapa entrante NO descarta: lo conserva la fusión.
+ * El descarte por filtro de IDs sí se audita (blind-review finding 3).
+ */
+function discardedCheckDeclarations(previous, merged) {
+    const prev = cleanCheckMap(previous);
+    const next = cleanCheckMap(merged);
+    return Object.keys(prev).filter((tid) => !next[tid]);
+}
+
 function getAuditRetention() {
     const raw = process.env.OSTACKY_AUDIT_RETENTION;
     if (raw == null || raw === '') return 500;
@@ -2131,6 +2178,15 @@ class OstackyController {
                 if (Object.keys(cleaned).length) taskVerifs = cleaned;
             }
         }
+        // fix-executing-inline-stuck: re-registrar nunca pisa checks ya fijados en un
+        // closeoutRun previo para los IDs vigentes (la fuente nueva gana por ID).
+        const _prevChecksRecord = cleanCheckMap(this.#state.closeoutRun?.checks);
+        const _checkOverridesRecord = changedCheckDeclarations(_prevChecksRecord, taskVerifs || {});
+        if (Object.keys(_prevChecksRecord).length) {
+            taskVerifs = mergeCloseoutChecks(_prevChecksRecord, taskVerifs, Array.isArray(expectedTasks) ? expectedTasks : []);
+            if (!Object.keys(taskVerifs).length) taskVerifs = null;
+        }
+        const _checkDroppedRecord = discardedCheckDeclarations(_prevChecksRecord, taskVerifs || {});
         // verifiable-task-closeout: fijar la lista (IDs + declaraciones) al registrar el run.
         // task-correctness-review-gate: si el snapshot de ejecución no trae hasAPI, heredá
         // el de discovery (persistido en el state) para que reviewRequired en 0+1 no dependa
@@ -2191,6 +2247,14 @@ class OstackyController {
         });
         await this.#audit('EXECUTION_DECISION_PENDING', 'record_execution_analysis');
         await this.#flushAudit(true);
+        if (_checkOverridesRecord.length) {
+            await this.#audit('WARN', 'check_declaration_overridden', `declaraciones cambiadas al registrar: ${_checkOverridesRecord.join(',')}`);
+            await this.#flushAudit(true);
+        }
+        if (_checkDroppedRecord.length) {
+            await this.#audit('WARN', 'check_declaration_dropped', `checks descartados fuera del run vigente: ${_checkDroppedRecord.join(',')}`);
+            await this.#flushAudit(true);
+        }
         // fix-execution-analysis-validation: degraded/early-exit defaulted snapshot → WARN
         if (_snapshotDefaulted) {
             const auditId = `aud-${Date.now()}-${this.#state.auditSeq}`;
@@ -2426,7 +2490,12 @@ class OstackyController {
             }
             const allIds = new Set([...taskIds, ...currentIds]);
             for (const id of allIds) {
-                if ((declared[id] || '') !== (currentChecks[id] || '')) {
+                // fix-executing-inline-stuck (blind review): binding asimétrico. Si
+                // tasks.md declara hoy un check distinto al registrado, cambió entre
+                // cierres. Si tasks.md no declara ese ID, el check registrado
+                // (explícito/previo, suplemento) gobierna y se evalúa igual abajo —
+                // exigir igualdad contra "" hacía irreparable todo run tasks.md sin marcador.
+                if (currentChecks[id] && declared[id] !== currentChecks[id]) {
                     failures.push(`declaración de ${id} cambió entre cierres`);
                 }
             }
@@ -2548,7 +2617,7 @@ class OstackyController {
                 verificationFailed: failures.length ? failures : undefined,
                 current_state: this.#state.state,
                 attempted_transition: 'implementation_complete',
-                suggestion: `${detail} Si refinaste archivos tras el complete (fingerprint stale), llamá refresh_fingerprint({filePath}) por cada archivo y reintentá implementation_complete sin force. Solo si hay edición real pendiente: Read fresco → validate_edit → edit → complete_task. Solo si querés descartar trabajo pendiente, escribí literal "confirmo forzar" en tu mensaje y reintentá con {force:true}. No propongo cancelar; propongo completar.`,
+                suggestion: `${detail} Si refinaste archivos tras el complete (fingerprint stale), llamá refresh_fingerprint({filePath}) por cada archivo y reintentá implementation_complete sin force. Solo si hay edición real pendiente: Read fresco → validate_edit → edit → complete_task. Si el motivo es «sin verificación declarada», podés reparar el run con set_expected_tasks({taskIds:[...], taskVerifications:{...}}) —nunca pisa checks ya registrados— y reintentar sin force. Ojo: el force confirmado solo audita (forced_unverified) y NO cierra el run; no lo ofrezcas como cierre. Para descartar trabajo usá block/abandon. No propongo cancelar; propongo completar.`,
             };
         }
         if (hasBlocking && force) {
@@ -2588,7 +2657,7 @@ class OstackyController {
                     verificationFailed: failures.length ? failures : undefined,
                     current_state: this.#state.state,
                     attempted_transition: 'implementation_complete',
-                    suggestion: `${detail} Para forzar el cierre, el USUARIO debe escribir literal "confirmo forzar" en un mensaje NUEVO suyo (el plugin lo registra con timestamp; una frase previa a este aviso no cuenta, y el audit que redacta el agente tampoco) y luego reintentá con {force:true}. Si no querés forzar y es solo stale por refino, llamá refresh_fingerprint({filePath}) y reintentá sin force.`,
+                    suggestion: `${detail} El USUARIO puede escribir literal "confirmo forzar" en un mensaje NUEVO suyo (el plugin lo registra con timestamp; una frase previa a este aviso no cuenta, y el audit que redacta el agente tampoco) y luego reintentá con {force:true} — pero eso solo audita forced_unverified y NO cierra el run. Si el problema es evidencia reparable, repará el run (set_expected_tasks con taskVerifications, refresh_fingerprint, re-review) y reintentá sin force.`,
                 };
             }
             // D4: force confirmado NO cierra el run. Registra forced_unverified y deja la
@@ -2711,8 +2780,14 @@ class OstackyController {
     }
 
     // --- C2: Expected tasks gate (controller as source of truth) — harden-task-integrity: tasks.md canonical ---
-    async setExpectedTasks({ taskIds, taskCount } = {}) {
+    async setExpectedTasks({ taskIds, taskCount, taskVerifications, checks } = {}) {
         this.#load();
+        // fix-executing-inline-stuck: fusión no destructiva — registrar nunca pisa checks
+        // ya fijados para los mismos IDs. Precedencia por ID: parámetro explícito >
+        // tasks.md > registro previo (closeoutRun.checks, espejado en taskVerifications).
+        const _prevRun = this.#state.closeoutRun && typeof this.#state.closeoutRun === 'object' ? this.#state.closeoutRun : null;
+        const _baseChecks = mergeCloseoutChecks(this.#state.taskVerifications, _prevRun?.checks, null);
+        const _explicitChecks = cleanCheckMap(taskVerifications || checks);
         let tasksMdIds = [];
         try {
             tasksMdIds = parseTasksMd(this.#state.changeId, this.#statePath);
@@ -2751,11 +2826,22 @@ class OstackyController {
             this.#state.expectedTasks = [...tasksMdIds];
             this.#state.expectedTaskCount = tasksMdIds.length;
             // --- Generico: extraer verificaciones de tasks.md (codegraph:/file:/test:)
+            // fix-executing-inline-stuck: tasks.md sin marcadores no borra checks previos/inline.
+            let _mdVerifs = {};
             try {
-                const verifs = parseTaskVerifications(this.#state.changeId, this.#statePath);
-                this.#state.taskVerifications = Object.keys(verifs).length ? verifs : null;
-                if (!this.#state.taskVerificationResults) this.#state.taskVerificationResults = {};
+                _mdVerifs = parseTaskVerifications(this.#state.changeId, this.#statePath);
             } catch {}
+            const _mergedMd = mergeCloseoutChecks(mergeCloseoutChecks(_baseChecks, _mdVerifs, tasksMdIds), _explicitChecks, tasksMdIds);
+            const _overridesMd = changedCheckDeclarations(_baseChecks, _mergedMd);
+            if (_overridesMd.length) {
+                await this.#audit('WARN', 'check_declaration_overridden', `declaraciones cambiadas al registrar: ${_overridesMd.join(',')}`);
+            }
+            const _droppedMd = discardedCheckDeclarations(_baseChecks, _mergedMd);
+            if (_droppedMd.length) {
+                await this.#audit('WARN', 'check_declaration_dropped', `checks descartados fuera del run vigente: ${_droppedMd.join(',')}`);
+            }
+            this.#state.taskVerifications = Object.keys(_mergedMd).length ? _mergedMd : null;
+            if (!this.#state.taskVerificationResults) this.#state.taskVerificationResults = {};
             this.#state.closeoutRun = buildCloseoutRun(
                 { hasAPI: this.#state.hasAPI === true, reviewRequired: this.#state.closeoutRun?.reviewRequired === true },
                 this.#state.changeId,
@@ -2781,13 +2867,34 @@ class OstackyController {
         if (Array.isArray(taskIds) && taskIds.length > 0) {
             this.#state.expectedTasks = [...taskIds];
             this.#state.expectedTaskCount = taskIds.length;
-            this.#state.taskVerifications = null;
-            this.#state.closeoutRun = buildCloseoutRun({ hasAPI: this.#state.hasAPI === true, reviewRequired: this.#state.closeoutRun?.reviewRequired === true }, this.#state.changeId, [], this.#state.expectedTasks, null, this.#state.level);
+            // fix-executing-inline-stuck: fusionar, nunca pisar con null (este era el bug).
+            const _mergedInline = mergeCloseoutChecks(_baseChecks, _explicitChecks, taskIds);
+            const _overridesInline = changedCheckDeclarations(_baseChecks, _mergedInline);
+            if (_overridesInline.length) {
+                await this.#audit('WARN', 'check_declaration_overridden', `declaraciones cambiadas al registrar: ${_overridesInline.join(',')}`);
+            }
+            const _droppedInline = discardedCheckDeclarations(_baseChecks, _mergedInline);
+            if (_droppedInline.length) {
+                await this.#audit('WARN', 'check_declaration_dropped', `checks descartados fuera del run vigente: ${_droppedInline.join(',')}`);
+            }
+            this.#state.taskVerifications = Object.keys(_mergedInline).length ? _mergedInline : null;
+            this.#state.closeoutRun = buildCloseoutRun({ hasAPI: this.#state.hasAPI === true, reviewRequired: _prevRun?.reviewRequired === true }, this.#state.changeId, [], this.#state.expectedTasks, this.#state.taskVerifications, this.#state.level);
         } else if (typeof taskCount === 'number' && taskCount > 0) {
-            this.#state.expectedTasks = null;
+            // Sin IDs nuevos: preservar el run previo si existe, nunca vaciarlo.
+            const _prevIds = Array.isArray(_prevRun?.taskIds) ? _prevRun.taskIds : [];
+            const _mergedCount = mergeCloseoutChecks(_baseChecks, _explicitChecks, _prevIds.length ? _prevIds : null);
+            const _overridesCount = changedCheckDeclarations(_baseChecks, _mergedCount);
+            if (_overridesCount.length) {
+                await this.#audit('WARN', 'check_declaration_overridden', `declaraciones cambiadas al registrar: ${_overridesCount.join(',')}`);
+            }
+            const _droppedCount = discardedCheckDeclarations(_baseChecks, _mergedCount);
+            if (_droppedCount.length) {
+                await this.#audit('WARN', 'check_declaration_dropped', `checks descartados fuera del run vigente: ${_droppedCount.join(',')}`);
+            }
+            this.#state.expectedTasks = _prevIds.length ? [..._prevIds] : null;
             this.#state.expectedTaskCount = taskCount;
-            this.#state.taskVerifications = null;
-            this.#state.closeoutRun = buildCloseoutRun({ hasAPI: this.#state.hasAPI === true, reviewRequired: this.#state.closeoutRun?.reviewRequired === true }, this.#state.changeId, [], [], null, this.#state.level);
+            this.#state.taskVerifications = Object.keys(_mergedCount).length ? _mergedCount : null;
+            this.#state.closeoutRun = buildCloseoutRun({ hasAPI: this.#state.hasAPI === true, reviewRequired: _prevRun?.reviewRequired === true }, this.#state.changeId, [], _prevIds, this.#state.taskVerifications, this.#state.level);
         } else {
             return { error: 'taskIds (array) or taskCount (number) required' };
         }
@@ -2886,6 +2993,58 @@ class OstackyController {
                 }
                 const found = content ? content.includes(needle) : false;
                 if (!found) verificationFailed.push(`${tid}: ${verif} no encontrado en ${fp || 'archivo'}`);
+            }
+        } catch {}
+        // fix-executing-inline-stuck: verifyIntegrity refleja la puerta de cierre.
+        // Sin esto el loop de arriba solo mira taskVerifications y puede dar ok:true
+        // mientras implementationComplete rechaza por declaración ausente o review.
+        try {
+            const run = this.#state.closeoutRun;
+            if (!run || typeof run !== 'object') {
+                // blind review D2: sin run la puerta rechaza ('run sin closeoutRun');
+                // verifyIntegrity no puede contradecirla con ok:true en Level≠0.
+                const completedCount = Object.values(this.#state.tasks || {}).filter((t) => t.status === 'COMPLETED').length;
+                if (this.#state.level && this.#state.level !== '0' && (completedCount > 0 || (Array.isArray(derivedExpected) && derivedExpected.length > 0))) {
+                    verificationFailed.push('run sin closeoutRun: volvé a registrar el run con record_execution_analysis');
+                }
+            } else if (run && typeof run === 'object') {
+                const declared = run.checks && typeof run.checks === 'object' ? run.checks : this.#state.taskVerifications || {};
+                const requiresChecks = !!this.#state.level && this.#state.level !== '0';
+                const trackedIds = Array.isArray(run.taskIds) && run.taskIds.length > 0 ? run.taskIds : Array.isArray(derivedExpected) ? derivedExpected : [];
+                if (requiresChecks) {
+                    for (const id of trackedIds) {
+                        const task = this.#state.tasks?.[id];
+                        if (task && task.status === 'COMPLETED' && !declared[id] && !verificationFailed.some((f) => f.startsWith(`${id}:`))) {
+                            verificationFailed.push(`${id}: sin verificación declarada`);
+                        }
+                    }
+                }
+                if (run.source === 'tasks.md') {
+                    // Espejo del binding de la puerta (asimétrico: manda lo que tasks.md declara hoy).
+                    let currentIds = [];
+                    let currentChecks = {};
+                    try { currentIds = parseTasksMd(this.#state.changeId, this.#statePath); } catch {}
+                    try { currentChecks = parseTaskVerifications(this.#state.changeId, this.#statePath); } catch {}
+                    if (currentIds.length === 0) {
+                        if (!verificationFailed.some((f) => f.includes('tasks.md ausente'))) verificationFailed.push('tasks.md ausente, ilegible o vacío al cerrar');
+                    } else if (!sameStringSet(Array.isArray(run.taskIds) ? run.taskIds : [], currentIds)) {
+                        verificationFailed.push(`tasks.md cambió los IDs entre cierres (registrados: ${(run.taskIds || []).join(',')}; actuales: ${currentIds.join(',')})`);
+                    }
+                    for (const id of new Set([...(Array.isArray(run.taskIds) ? run.taskIds : []), ...currentIds])) {
+                        if (currentChecks[id] && declared[id] !== currentChecks[id] && !verificationFailed.some((f) => f.includes(`declaración de ${id} cambió`))) {
+                            verificationFailed.push(`declaración de ${id} cambió entre cierres`);
+                        }
+                    }
+                }
+                if (run.reviewRequired) {
+                    const ev = this.#state.reviewEvidence;
+                    const blocking = Array.isArray(ev?.findings) ? ev.findings.filter((f) => f && (f.severity === 'critical' || f.severity === 'high' || f.severity === 'medium')) : [];
+                    const lastMut = typeof this.#state.lastMutationTs === 'number' ? this.#state.lastMutationTs : null;
+                    const reviewOk = !!ev && ev.verdict === 'pass' && blocking.length === 0 && typeof ev.ts === 'number' && (lastMut === null || ev.ts >= lastMut);
+                    if (!reviewOk && !verificationFailed.some((f) => f.includes('sin review ciego'))) {
+                        verificationFailed.push('sin review ciego válido posterior a la última edición');
+                    }
+                }
             }
         } catch {}
         const ok = pending.length === 0 && staleFiles.length === 0 && verificationFailed.length === 0;
@@ -4263,12 +4422,12 @@ server.registerTool(
     'implementation_complete',
     {
         description:
-            'Mark implementation as complete. Transitions to SYNC. Returns error without transitioning if tasks pending unless {force:true}.',
+            'Mark implementation as complete. Transitions to SYNC only with outcome checks_passed/not_required. With blocking evidence and {force:true} + explicit user confirmation it audits forced_unverified and does NOT transition or close.',
         inputSchema: z.object({
             force: z
                 .boolean()
                 .optional()
-                .describe('Force transition even with pending tasks (requires explicit user confirmation)'),
+                .describe('Audit forced_unverified (does NOT close the run); requires explicit user confirmation in a new user message'),
         }),
     },
     safeHandler(async ({ force }) => {
@@ -4321,15 +4480,19 @@ server.registerTool(
     'set_expected_tasks',
     {
         description:
-            'Register expected task IDs for the integrity gate (controller as source of truth). Call after execution analysis.',
+            'Register expected task IDs for the integrity gate (controller as source of truth). Non-destructive: never overwrites existing checks for the same task IDs, so order vs record_execution_analysis does not matter. Pass taskVerifications to declare checks or repair a stuck EXECUTING_INLINE run.',
         inputSchema: z.object({
             taskIds: z.array(z.string()).optional().describe('Array of expected task IDs'),
             taskCount: z.number().optional().describe('Fallback count when IDs not available'),
+            taskVerifications: z
+                .record(z.string(), z.string())
+                .optional()
+                .describe('Map taskId -> declared check (file:<path> contiene <str> | codegraph:<Symbol> | test:<cmd>)'),
         }),
     },
-    safeHandler(async ({ taskIds, taskCount }) => {
+    safeHandler(async ({ taskIds, taskCount, taskVerifications }) => {
         log('tool:set_expected_tasks', { count: taskIds?.length ?? taskCount });
-        return await controller.setExpectedTasks({ taskIds, taskCount });
+        return await controller.setExpectedTasks({ taskIds, taskCount, taskVerifications });
     })
 );
 
@@ -4337,7 +4500,7 @@ server.registerTool(
     'verify_integrity',
     {
         description:
-            'Verify execution integrity: compare expectedTasks vs completed tasks. Use before implementation_complete.',
+            'Verify execution integrity: pending tasks, stale fingerprints, declared-check failures (incl. sin verificación declarada) and missing blind review — mirrors the closeout gate. Use before implementation_complete.',
         inputSchema: z.object({}),
     },
     safeHandler(

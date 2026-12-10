@@ -93,7 +93,7 @@ Cubre `read`/`grep`/`glob`/`read_mcp_resource` y **`shell`** cuando el comando r
 
 ## Cierre verificable (closeout gate)
 
-`implementation_complete` y `sync_complete` comparten una única puerta interna. Al registrar el run (`record_execution_analysis` o `set_expected_tasks`) el controlador fija `closeoutRun = {changeId, source, taskIds, checks, reviewRequired}`; el cierre re-evalúa esa lista contra el disco y la evidencia observada.
+`implementation_complete` y `sync_complete` comparten una única puerta interna. Al registrar el run (`record_execution_analysis` o `set_expected_tasks`) el controlador fija `closeoutRun = {changeId, source, taskIds, checks, reviewRequired}`; el cierre re-evalúa esa lista contra el disco y la evidencia observada. El registro es **no destructivo**: `set_expected_tasks` fusiona por ID (precedencia: parámetro `taskVerifications` > `tasks.md` > registro previo) y nunca pisa checks ya fijados para los mismos IDs, así que el orden entre ambas tools es irrelevante; además puede reparar un run trabado en `EXECUTING_INLINE`/`SYNC` sin `replan`. Un override explícito de una declaración queda auditado (`check_declaration_overridden`). Nota de compatibilidad: sesiones MCP vivas conservan el código cargado — la reparación aplica al recargar la sesión.
 
 Resultados:
 

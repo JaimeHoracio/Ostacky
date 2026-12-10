@@ -463,3 +463,185 @@ describe("verifiable-task-closeout: binding y puerta común", () => {
         expect(res.state).toBe("SYNC");
     });
 });
+
+describe("fix-executing-inline-stuck: registro no destructivo y reparación", () => {
+    function seedFile() {
+        mkdirSync(join(tmp, "src"), { recursive: true });
+        writeFileSync(join(tmp, "src", "a.ts"), "foo bar", "utf-8");
+    }
+
+    it("setExpectedTasks tras record con checks inline no los pisa y el cierre pasa", async () => {
+        seedFile();
+        const c = new OstackyController({
+            statePath: statePath(),
+            initialState: { state: "EXECUTION_ANALYSIS", level: "0+1", routeChoice: "DIRECT", audit: [], auditSeq: 0 } as any,
+        });
+        const rec: any = await c.recordExecutionAnalysis({
+            executionDecisionId: "fx1",
+            snapshot: snapshot({ taskVerifications: { T1: "file:src/a.ts contiene foo" } }) as any,
+        });
+        expect(rec.error).toBeUndefined();
+        await c.setExpectedTasks({ taskIds: ["T1"] });
+        const s: any = await c.getState();
+        expect(s.closeoutRun.checks.T1).toBe("file:src/a.ts contiene foo");
+        expect(s.taskVerifications?.T1).toBe("file:src/a.ts contiene foo");
+
+        const c2 = new OstackyController({
+            statePath: statePath("fx1b.json"),
+            initialState: {
+                state: "EXECUTING_INLINE", level: "0+1", routeChoice: "DIRECT",
+                tasks: { T1: { status: "COMPLETED" } },
+                closeoutRun: s.closeoutRun, audit: [], auditSeq: 0,
+            } as any,
+        });
+        const closed: any = await c2.implementationComplete({});
+        expect(closed.outcome).toBe("checks_passed");
+        expect(closed.state).toBe("SYNC");
+    });
+
+    it("setExpectedTasks repara un run trabado en EXECUTING_INLINE sin replan", async () => {
+        seedFile();
+        const c = new OstackyController({
+            statePath: statePath(),
+            initialState: {
+                state: "EXECUTING_INLINE", level: "0+1", routeChoice: "DIRECT",
+                tasks: { T1: { status: "COMPLETED" } },
+                expectedTasks: ["T1"], expectedTaskCount: 1, taskVerifications: null,
+                closeoutRun: { changeId: null, source: "inline", taskIds: ["T1"], checks: {}, reviewRequired: false },
+                audit: [], auditSeq: 0,
+            } as any,
+        });
+        const blocked: any = await c.implementationComplete({});
+        expect(blocked.outcome).toBe("incomplete");
+        expect(blocked.verificationFailed?.join(" ")).toContain("sin verificación declarada");
+
+        await c.setExpectedTasks({ taskIds: ["T1"], taskVerifications: { T1: "file:src/a.ts contiene foo" } } as any);
+        const closed: any = await c.implementationComplete({});
+        expect(closed.outcome).toBe("checks_passed");
+        expect(closed.state).toBe("SYNC");
+    });
+
+    it("rama tasks.md sin marcadores no pierde los checks inline previos", async () => {
+        seedFile();
+        writeTasks("fx-tasksmd", "- [ ] T1 uno\n- [ ] T2 dos\n");
+        const c = new OstackyController({
+            statePath: statePath(),
+            initialState: { state: "EXECUTION_ANALYSIS", changeId: "fx-tasksmd", level: "0+1", routeChoice: "DIRECT", audit: [], auditSeq: 0 } as any,
+        });
+        const rec: any = await c.recordExecutionAnalysis({
+            executionDecisionId: "fx3",
+            snapshot: snapshot({ taskCount: 2, expectedTaskIds: ["T1", "T2"], taskVerifications: { T1: "file:src/a.ts contiene foo", T2: "file:src/a.ts contiene bar" } }) as any,
+        });
+        expect(rec.error).toBeUndefined();
+        await c.setExpectedTasks({ taskIds: ["T1", "T2"] });
+        const s: any = await c.getState();
+        expect(s.closeoutRun.checks.T1).toBe("file:src/a.ts contiene foo");
+        expect(s.closeoutRun.checks.T2).toBe("file:src/a.ts contiene bar");
+    });
+
+    it("rama taskCount preserva el run previo en vez de vaciarlo", async () => {
+        const c = new OstackyController({
+            statePath: statePath(),
+            initialState: {
+                state: "EXECUTING_INLINE", level: "0+1", routeChoice: "DIRECT",
+                tasks: { T1: { status: "COMPLETED" } },
+                expectedTasks: ["T1"], expectedTaskCount: 1,
+                taskVerifications: { T1: "file:src/a.ts contiene foo" },
+                closeoutRun: { changeId: null, source: "inline", taskIds: ["T1"], checks: { T1: "file:src/a.ts contiene foo" }, reviewRequired: false },
+                audit: [], auditSeq: 0,
+            } as any,
+        });
+        await c.setExpectedTasks({ taskCount: 1 });
+        const s: any = await c.getState();
+        expect(s.closeoutRun.taskIds).toEqual(["T1"]);
+        expect(s.closeoutRun.checks.T1).toBe("file:src/a.ts contiene foo");
+    });
+
+    it("recordExecutionAnalysis preserva checks de un closeoutRun previo si el snapshot no trae", async () => {
+        const c = new OstackyController({
+            statePath: statePath(),
+            initialState: {
+                state: "EXECUTION_ANALYSIS", level: "0+1", routeChoice: "DIRECT",
+                taskVerifications: { T1: "file:src/a.ts contiene foo" },
+                closeoutRun: { changeId: null, source: "inline", taskIds: ["T1"], checks: { T1: "file:src/a.ts contiene foo" }, reviewRequired: false },
+                audit: [], auditSeq: 0,
+            } as any,
+        });
+        const rec: any = await c.recordExecutionAnalysis({ executionDecisionId: "fx6", snapshot: snapshot() as any });
+        expect(rec.error).toBeUndefined();
+        const s: any = await c.getState();
+        expect(s.closeoutRun.checks.T1).toBe("file:src/a.ts contiene foo");
+    });
+
+    it("verifyIntegrity reporta sin verificación declarada y review requerido ausente", async () => {
+        const c = new OstackyController({
+            statePath: statePath(),
+            initialState: {
+                state: "EXECUTING_INLINE", level: "1+", routeChoice: "DIRECT",
+                tasks: { T1: { status: "COMPLETED" } },
+                expectedTasks: ["T1"], expectedTaskCount: 1, taskVerifications: null, reviewEvidence: null,
+                closeoutRun: { changeId: null, source: "inline", taskIds: ["T1"], checks: {}, reviewRequired: true },
+                audit: [], auditSeq: 0,
+            } as any,
+        });
+        const res: any = await c.verifyIntegrity();
+        expect(res.ok).toBe(false);
+        const joined = (res.verificationFailed ?? []).join(" ");
+        expect(joined).toContain("sin verificación declarada");
+        expect(joined).toContain("sin review ciego válido");
+    });
+
+    // Blind review findings (fix-executing-inline-stuck, re-review):
+    it("tasks.md sin marcador + check explícito cierra checks_passed (suplemento, no cambió)", async () => {
+        seedFile();
+        writeTasks("fx-suplemento", "- [ ] T1 uno\n");
+        const c = new OstackyController({
+            statePath: statePath(),
+            initialState: {
+                state: "EXECUTING_INLINE", changeId: "fx-suplemento", level: "0+1", routeChoice: "DIRECT",
+                tasks: { T1: { status: "COMPLETED" } },
+                closeoutRun: { changeId: "fx-suplemento", source: "tasks.md", taskIds: ["T1"], checks: {}, reviewRequired: false },
+                audit: [], auditSeq: 0,
+            } as any,
+        });
+        await c.setExpectedTasks({ taskIds: ["T1"], taskVerifications: { T1: "file:src/a.ts contiene foo" } } as any);
+        const closed: any = await c.implementationComplete({});
+        expect(closed.outcome).toBe("checks_passed");
+        expect(closed.state).toBe("SYNC");
+    });
+
+    it("verifyIntegrity sin closeoutRun en Level≠0 no da ok:true", async () => {
+        const c = new OstackyController({
+            statePath: statePath(),
+            initialState: {
+                state: "EXECUTING_INLINE", level: "1+", routeChoice: "DIRECT",
+                tasks: { T1: { status: "COMPLETED" } },
+                expectedTasks: ["T1"], expectedTaskCount: 1,
+                audit: [], auditSeq: 0,
+            } as any,
+        });
+        const res: any = await c.verifyIntegrity();
+        expect(res.ok).toBe(false);
+        expect((res.verificationFailed ?? []).join(" ")).toContain("run sin closeoutRun");
+    });
+
+    it("descartar un check previo fuera del run vigente deja WARN check_declaration_dropped", async () => {
+        const c = new OstackyController({
+            statePath: statePath(),
+            initialState: {
+                state: "EXECUTING_INLINE", level: "0+1", routeChoice: "DIRECT",
+                tasks: { T1: { status: "COMPLETED" } },
+                expectedTasks: ["T1"], expectedTaskCount: 1,
+                taskVerifications: { T1: "file:src/a.ts contiene foo", T9: "file:src/a.ts contiene bar" },
+                closeoutRun: { changeId: null, source: "inline", taskIds: ["T1", "T9"], checks: { T1: "file:src/a.ts contiene foo", T9: "file:src/a.ts contiene bar" }, reviewRequired: false },
+                audit: [], auditSeq: 0,
+            } as any,
+        });
+        await c.setExpectedTasks({ taskIds: ["T1"] });
+        const s: any = await c.getState();
+        expect(s.closeoutRun.taskIds).toEqual(["T1"]);
+        expect(s.closeoutRun.checks.T9).toBeUndefined();
+        expect(JSON.stringify(s.audit)).toContain("check_declaration_dropped");
+        expect(JSON.stringify(s.audit)).toContain("T9");
+    });
+});

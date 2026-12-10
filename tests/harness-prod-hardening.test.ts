@@ -575,11 +575,16 @@ describe('11.2 progresión visible post-INLINE', () => {
       await c.completeTask({ taskId: `T${i}`, filePath: p });
     }
     const v = await c.verifyIntegrity();
-    expect(v.ok).toBe(true);
+    // fix-executing-inline-stuck: verifyIntegrity refleja la puerta — 7/7 sin review
+    // ciego todavía no es ok (el run 1+ lo exige para cerrar).
+    expect(v.ok).toBe(false);
+    expect((v.verificationFailed ?? []).join(' ')).toContain('sin review ciego válido');
     expect(v.pending.length).toBe(0);
     // task-correctness-review-gate: un run 1+ exige review ciego registrado para cerrar.
     const rv = await c.recordReview({ verdict: 'pass', findings: [] });
     expect(rv.error).toBeUndefined();
+    const v2 = await c.verifyIntegrity();
+    expect(v2.ok).toBe(true);
     const imp = await c.implementationComplete({});
     expect(imp.state).toBe('SYNC');
   });
