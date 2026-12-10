@@ -215,13 +215,13 @@ export function bindSession(args) {
         decision = decideSlot(sessionId, viewAfter, now, cfg, { allowOverflow: !!args.allowOverflow });
         sweepNotify = [`Se liberaron ${stale.length} slot(s) sin actividad por más de ${days} día(s).`];
       }
-      if (decision.kind === "ask") {
-        return {
-          kind: "ask",
-          candidates: decision.candidates.map((c) => ({ ...c, sessionName: names.get(c.slot) ?? null })),
-          notify: [...decision.notify, ...sweepNotify]
-        };
-      }
+    }
+    if (decision.kind === "ask") {
+      return {
+        kind: "ask",
+        candidates: decision.candidates.map((c) => ({ ...c, sessionName: names.get(c.slot) ?? null })),
+        notify: [...decision.notify, ...sweepNotify]
+      };
     }
     let slot;
     let notify = [];

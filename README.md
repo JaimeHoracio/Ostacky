@@ -131,9 +131,9 @@ Local (`<proyecto>/.opencode`) o global (mismo árbol bajo el dir global, sin st
 
 ```json
 {
-    "version": "0.11.3",
-    "tag": "v0.11.3",
-    "agents": { "ostacky": { "version": "0.11.3", "sha256": "…" } },
+    "version": "0.11.4",
+    "tag": "v0.11.4",
+    "agents": { "ostacky": { "version": "0.11.4", "sha256": "…" } },
     "commands": { "install-stack": { … }, "opsx-sync": { … } },
     "skills": { "brainstorming": { … }, "…" : {} },
     "mcpServers": { "ostacky-controller": { … }, "openspec": { … } }
