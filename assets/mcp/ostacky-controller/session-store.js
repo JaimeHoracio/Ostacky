@@ -6,7 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_STATE } from "./controller-core.js";
-import { decideSlot, isActiveSlot, nextRevision } from "./session-slots.js";
+import { decideSlot, isActiveSlot, isStaleAbandonable, nextRevision } from "./session-slots.js";
 const FILE_ACTIVITY_RETENTION_MS = 24 * 60 * 60 * 1000;
 export function noteFileEdit(opencodeDir, sessionId, filePath, now, windowMs) {
   return withIndexLock(opencodeDir, () => {
@@ -102,7 +102,8 @@ function toInfo(slot, r) {
     requestId: r.requestId,
     state: r.state,
     ownerHeartbeat: r.ownerHeartbeat,
-    lastUsedAt: r.lastUsedAt
+    lastUsedAt: r.lastUsedAt,
+    staleAbandonedAt: r.staleAbandonedAt ?? null
   };
 }
 function resetSlotFile(opencodeDir, slot, previousRevision) {
@@ -176,6 +177,11 @@ export function bindSession(args) {
     const own = Object.entries(idx.slots).find(([, r]) => r.sessionId === sessionId && !r.quarantined);
     if (own) {
       const rec = own[1];
+      if (rec.staleAbandonedAt) {
+        const restoredState = JSON.parse(readFileSync(slotPath(opencodeDir, own[0]), "utf-8"));
+        rec.state = restoredState.state;
+        rec.staleAbandonedAt = null;
+      }
       rec.lastUsedAt = now;
       rec.ownerHeartbeat = now;
       if (name)
@@ -184,13 +190,38 @@ export function bindSession(args) {
       writeAtomic(indexPath(opencodeDir), JSON.stringify(idx, null, 2));
       return { kind: "bound", slot: own[0], statePath: slotPath(opencodeDir, own[0]), notify: [] };
     }
-    const decision = decideSlot(sessionId, view, now, cfg, { allowOverflow: !!args.allowOverflow });
-    if (decision.kind === "ask") {
-      return {
-        kind: "ask",
-        candidates: decision.candidates.map((c) => ({ ...c, sessionName: names.get(c.slot) ?? null })),
-        notify: decision.notify
-      };
+    let decision = decideSlot(sessionId, view, now, cfg, { allowOverflow: !!args.allowOverflow });
+    let sweepNotify = [];
+    const auditEvents = [];
+    const staleSlots = new Set;
+    const shouldSweepStale = decision.kind === "ask" || decision.kind === "create" && decision.overflow;
+    if (shouldSweepStale) {
+      const stale = view.filter((s) => isStaleAbandonable(s, now, cfg));
+      if (stale.length > 0) {
+        const days = Math.round(cfg.abandonMs / 86400000);
+        for (const s of stale) {
+          const rec = idx.slots[s.slot];
+          if (!rec)
+            continue;
+          rec.state = "ABANDONED";
+          rec.staleAbandonedAt = now;
+          staleSlots.add(s.slot);
+          auditEvents.push({
+            decision: "slot_abandoned",
+            reasoning: `slot=${s.slot} sessionId=${s.sessionId} requestId=${s.requestId} state=${s.state} reason=ownerHeartbeat>${days}d`
+          });
+        }
+        const viewAfter = Object.entries(idx.slots).map(([s, r]) => toInfo(s, r));
+        decision = decideSlot(sessionId, viewAfter, now, cfg, { allowOverflow: !!args.allowOverflow });
+        sweepNotify = [`Se liberaron ${stale.length} slot(s) sin actividad por más de ${days} día(s).`];
+      }
+      if (decision.kind === "ask") {
+        return {
+          kind: "ask",
+          candidates: decision.candidates.map((c) => ({ ...c, sessionName: names.get(c.slot) ?? null })),
+          notify: [...decision.notify, ...sweepNotify]
+        };
+      }
     }
     let slot;
     let notify = [];
@@ -204,8 +235,15 @@ export function bindSession(args) {
       idx.slots[slot] = emptyRecord({ overflow: idx.slots[slot].overflow });
     } else {
       slot = decision.slot;
-      if (decision.kind === "recycle")
+      if (decision.kind === "recycle") {
         notify = decision.notify;
+        const previous = view.find((s) => s.slot === slot);
+        const reason = staleSlots.has(slot) ? `B2_stale_ownerHeartbeat>${Math.round(cfg.abandonMs / 86400000)}d` : `terminal_idle>${Math.round(cfg.activeMs / 60000)}m`;
+        auditEvents.push({
+          decision: "slot_recycled",
+          reasoning: `slot=${slot} sessionId=${previous?.sessionId ?? "unknown"} requestId=${previous?.requestId ?? "none"} state=${previous?.state ?? "unknown"} reason=${reason}`
+        });
+      }
       const overflow = idx.slots[slot].overflow;
       const previous = idx.slots[slot].sessionId;
       if (previous && idx.compactOptOut)
@@ -221,7 +259,13 @@ export function bindSession(args) {
     rec.ownerHeartbeat = now;
     idx.revision += 1;
     writeAtomic(indexPath(opencodeDir), JSON.stringify(idx, null, 2));
-    return { kind: "bound", slot, statePath: slotPath(opencodeDir, slot), notify };
+    return {
+      kind: "bound",
+      slot,
+      statePath: slotPath(opencodeDir, slot),
+      notify: [...notify, ...sweepNotify],
+      auditEvents
+    };
   });
 }
 function emptyRecord(patch = {}) {
@@ -234,6 +278,7 @@ function emptyRecord(patch = {}) {
     ownerHeartbeat: 0,
     assignedAt: 0,
     lastUsedAt: 0,
+    staleAbandonedAt: null,
     overflow: false,
     quarantined: false,
     quarantineReason: null,
@@ -277,7 +322,7 @@ export function recordRequestSummary(opencodeDir, sessionId, summary, now) {
     const own = Object.entries(idx.slots).find(([, r]) => r.sessionId === sessionId);
     if (!own)
       return;
-    Object.assign(own[1], { requestId: summary.requestId, changeId: summary.changeId, state: summary.state, lastUsedAt: now, ownerHeartbeat: now });
+    Object.assign(own[1], { requestId: summary.requestId, changeId: summary.changeId, state: summary.state, lastUsedAt: now, ownerHeartbeat: now, staleAbandonedAt: null });
     idx.revision += 1;
     writeAtomic(indexPath(opencodeDir), JSON.stringify(idx, null, 2));
   });

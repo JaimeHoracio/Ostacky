@@ -205,6 +205,50 @@ describe('session-state-files — integración MCP (dos sesiones, mismo proyecto
         expect(existsSync(statePath + '.migrated')).toBe(true);
         expect(readIndex(opencodeDir).migrated).toBe(true);
     }, 30_000);
+
+    it('audita los slots abandonados por B2 y el slot que recicla', async () => {
+        const { opencodeDir, statePath } = await setup();
+        const sessionsDir = join(opencodeDir, 'sessions');
+        mkdirSync(sessionsDir, { recursive: true });
+        const staleAt = Date.now() - 6 * 86_400_000;
+        const slots = Object.fromEntries(
+            Array.from({ length: 10 }, (_, index) => {
+                const n = index + 1;
+                return [`pool-${String(n).padStart(2, '0')}`, {
+                    sessionId: `sid-${n}`,
+                    sessionName: `Sesión ${n}`,
+                    requestId: `r${n}`,
+                    changeId: `change-${n}`,
+                    state: 'EXECUTING_INLINE',
+                    ownerHeartbeat: staleAt,
+                    assignedAt: staleAt,
+                    lastUsedAt: staleAt,
+                    staleAbandonedAt: null,
+                    overflow: false,
+                    quarantined: false,
+                    quarantineReason: null,
+                }];
+            }),
+        );
+        writeFileSync(join(sessionsDir, 'index.json'), JSON.stringify({ version: 1, revision: 1, migrated: true, slots }));
+
+        const client = await spawnSession(statePath);
+        const result = await client.call('start_request', { requestId: 'req-new' }, 'ses-new');
+        expect(result.requestId).toBe('req-new');
+
+        const auditPath = join(opencodeDir, 'ostacky-audit.jsonl');
+        const entries = readFileSync(auditPath, 'utf-8').trim().split('\n').map((line) => JSON.parse(line));
+        const abandoned = entries.find((entry) => entry.decision === 'slot_abandoned' && entry.reasoning.includes('sid-1'));
+        const recycled = entries.find((entry) => entry.decision === 'slot_recycled' && entry.reasoning.includes('sid-1'));
+        expect(abandoned?.reasoning).toContain('pool-01');
+        expect(abandoned?.reasoning).toContain('r1');
+        expect(abandoned?.reasoning).toContain('EXECUTING_INLINE');
+        expect(abandoned?.reasoning).toContain('ownerHeartbeat');
+        expect(recycled?.reasoning).toContain('pool-01');
+        expect(recycled?.reasoning).toContain('r1');
+        expect(recycled?.reasoning).toContain('EXECUTING_INLINE');
+        expect(recycled?.reasoning).toContain('stale');
+    }, 30_000);
 });
 
 describe('handoff de compaction por sesión — integración MCP', () => {

@@ -18,33 +18,40 @@ export interface SlotInfo {
   ownerHeartbeat: number;
   /** epoch ms del último uso del slot. */
   lastUsedAt: number;
+  /** epoch ms de la marca por inactividad (B2); null si no aplica. */
+  staleAbandonedAt?: number | null;
 }
 
 export interface PoolConfig {
   poolMax: number;
   overflowMax: number;
   activeMs: number;
-  recycleMs: number;
+  /** Ventana sin heartbeat para declarar `ABANDONED` un request no-terminal. */
+  abandonMs: number;
 }
 
 export const POOL_DEFAULTS = {
   poolMax: 10,
   overflowMax: 5,
   activeMinutes: 15,
-  recycleDays: 7,
+  abandonDays: 5,
 } as const;
 
-/** Lee la configuración de variables de entorno; valores inválidos o no positivos → default. */
+/**
+ * Lee la configuración de variables de entorno; valores inválidos o no positivos → default.
+ * `OSTACKY_SESSION_RECYCLE_DAYS` queda como alias deprecado de `OSTACKY_SESSION_ABANDON_DAYS`.
+ */
 export function parsePoolConfig(env: Record<string, string | undefined> = process.env): PoolConfig {
   const num = (raw: string | undefined, fallback: number): number => {
     const n = Number(raw);
     return Number.isFinite(n) && n > 0 ? n : fallback;
   };
+  const abandonRaw = env.OSTACKY_SESSION_ABANDON_DAYS ?? env.OSTACKY_SESSION_RECYCLE_DAYS;
   return {
     poolMax: Math.floor(num(env.OSTACKY_SESSION_POOL_MAX, POOL_DEFAULTS.poolMax)),
     overflowMax: Math.floor(num(env.OSTACKY_SESSION_OVERFLOW_MAX, POOL_DEFAULTS.overflowMax)),
     activeMs: num(env.OSTACKY_SESSION_ACTIVE_MIN, POOL_DEFAULTS.activeMinutes) * 60_000,
-    recycleMs: num(env.OSTACKY_SESSION_RECYCLE_DAYS, POOL_DEFAULTS.recycleDays) * 86_400_000,
+    abandonMs: num(abandonRaw, POOL_DEFAULTS.abandonDays) * 86_400_000,
   };
 }
 
@@ -55,12 +62,27 @@ export function isActiveSlot(s: SlotInfo, now: number, cfg: PoolConfig): boolean
   return s.ownerHeartbeat > 0 && now - s.ownerHeartbeat <= cfg.activeMs;
 }
 
-/** Elegible para reemplazo automático: sin request o terminal, no activa, y sin uso hace más de N días. */
-export function isRecycleEligible(s: SlotInfo, now: number, cfg: PoolConfig): boolean {
-  if (s.quarantined) return false;
+/**
+ * Candidato a reciclaje bajo presión: terminal, sano y sin actividad reciente.
+ * Un terminal no lleva umbral de días: la guarda es `activeMs` (15 min) para no
+ * robarle el slot a una sesión `DONE` que el usuario todavía está usando.
+ */
+export function isRecycleCandidate(s: SlotInfo, now: number, cfg: PoolConfig): boolean {
+  if (!s.sessionId || s.quarantined) return false;
   const terminal = !s.requestId || (!!s.state && (TERMINAL_REQUEST_STATES as readonly string[]).includes(s.state));
   if (!terminal) return false;
-  return now - s.lastUsedAt > cfg.recycleMs;
+  return now - Math.max(s.lastUsedAt, s.ownerHeartbeat) > cfg.activeMs;
+}
+
+/**
+ * Slot no-terminal huérfano: la sesión dejó de dar señales hace más que la ventana
+ * de abandono. Sólo se evalúa bajo presión y nunca destruye trabajo con actividad reciente.
+ */
+export function isStaleAbandonable(s: SlotInfo, now: number, cfg: PoolConfig): boolean {
+  if (!s.sessionId || s.quarantined) return false;
+  const terminal = !s.requestId || (!!s.state && (TERMINAL_REQUEST_STATES as readonly string[]).includes(s.state));
+  if (terminal) return false;
+  return s.ownerHeartbeat > 0 && now - s.ownerHeartbeat > cfg.abandonMs;
 }
 
 export type SlotDecision =
@@ -75,7 +97,7 @@ const byOldestFirst = (a: SlotInfo, b: SlotInfo) => a.lastUsedAt - b.lastUsedAt 
 /**
  * Decide qué slot usa `sessionId`. Orden:
  * 1) slot propio; 2) libre (base antes que extensión); 3) crear base si hay tope disponible;
- * 4) reciclar elegible (base antes que extensión, más antiguo primero);
+ * 4) reciclar un candidato terminal sin uso reciente (base antes que extensión, más antiguo primero);
  * 5) con `poolMax` o más activas: notificar y crear extensión si quedan cupos;
  * 6) si nada aplica: preguntar al usuario con candidatas, de la más antigua a la más reciente.
  */
@@ -105,7 +127,7 @@ export function decideSlot(
   }
 
   // Reciclar elegibles no cuesta cupo: no son activas.
-  const eligible = usable.filter((s) => isRecycleEligible(s, now, cfg));
+  const eligible = usable.filter((s) => isRecycleCandidate(s, now, cfg));
   const eligibleBase = eligible.filter((s) => !s.overflow).sort(byOldestFirst);
   const eligibleAny = eligibleBase.length > 0 ? eligibleBase : eligible.sort(byOldestFirst);
   if (eligibleAny.length > 0) {

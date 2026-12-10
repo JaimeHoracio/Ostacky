@@ -96,7 +96,13 @@ export function checkDoctorV2(projectRoot: string): string[] {
       const cfg = parsePoolConfig(process.env);
       const rep = poolReport(opencodeDir, Date.now(), cfg);
       lines.push(`ℹ️ sesiones: base ${rep.base}/${cfg.poolMax}, extensión ${rep.overflow}/${cfg.overflowMax}, activas ${rep.active}`);
+      if (process.env.OSTACKY_SESSION_RECYCLE_DAYS && !process.env.OSTACKY_SESSION_ABANDON_DAYS) {
+        lines.push(`⚠️ sesiones: OSTACKY_SESSION_RECYCLE_DAYS está deprecada; usá OSTACKY_SESSION_ABANDON_DAYS (se acepta como alias)`);
+      }
       for (const q of rep.quarantined) lines.push(`⚠️ sesiones: slot en cuarentena — ${q}`);
+      for (const o of rep.occupied.filter((x) => x.staleAbandonedAt)) {
+        lines.push(`ℹ️ sesiones: ${o.slot} "${o.sessionName || o.requestId || "sin nombre"}" marcado ABANDONED por inactividad`);
+      }
       for (const o of rep.occupied.filter((x) => !x.active && x.state && !["DONE", "ABANDONED"].includes(x.state))) {
         lines.push(`ℹ️ sesiones: ${o.slot} "${o.sessionName || o.requestId || "sin nombre"}" con request no terminal (${o.state}) sin actividad reciente`);
       }

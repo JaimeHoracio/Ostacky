@@ -2,7 +2,8 @@ import { describe, expect, it } from "bun:test";
 import {
   decideSlot,
   isActiveSlot,
-  isRecycleEligible,
+  isRecycleCandidate,
+  isStaleAbandonable,
   nextRevision,
   nextSlotId,
   parsePoolConfig,
@@ -13,7 +14,7 @@ import {
 const MIN = 60_000;
 const DAY = 86_400_000;
 const NOW = 100 * DAY;
-const cfg: PoolConfig = { poolMax: 10, overflowMax: 5, activeMs: 15 * MIN, recycleMs: 7 * DAY };
+const cfg: PoolConfig = { poolMax: 10, overflowMax: 5, activeMs: 15 * MIN, abandonMs: 5 * DAY };
 
 function slot(n: number, patch: Partial<SlotInfo> = {}): SlotInfo {
   const id = `pool-${String(n).padStart(2, "0")}`;
@@ -31,12 +32,14 @@ const fullActive = () => Array.from({ length: 10 }, (_, i) => active(i + 1));
 describe("session-slots — configuración", () => {
   it("defaults y sobrescritura por env; inválido → default", () => {
     const d = parsePoolConfig({});
-    expect(d).toEqual({ poolMax: 10, overflowMax: 5, activeMs: 15 * MIN, recycleMs: 7 * DAY });
+    expect(d).toEqual({ poolMax: 10, overflowMax: 5, activeMs: 15 * MIN, abandonMs: 5 * DAY });
     const o = parsePoolConfig({
       OSTACKY_SESSION_POOL_MAX: "4", OSTACKY_SESSION_OVERFLOW_MAX: "2",
-      OSTACKY_SESSION_ACTIVE_MIN: "5", OSTACKY_SESSION_RECYCLE_DAYS: "1",
+      OSTACKY_SESSION_ACTIVE_MIN: "5", OSTACKY_SESSION_ABANDON_DAYS: "1",
     });
-    expect(o).toEqual({ poolMax: 4, overflowMax: 2, activeMs: 5 * MIN, recycleMs: DAY });
+    expect(o).toEqual({ poolMax: 4, overflowMax: 2, activeMs: 5 * MIN, abandonMs: DAY });
+    expect(parsePoolConfig({ OSTACKY_SESSION_RECYCLE_DAYS: "3" }).abandonMs).toBe(3 * DAY);
+    expect(parsePoolConfig({ OSTACKY_SESSION_ABANDON_DAYS: "2", OSTACKY_SESSION_RECYCLE_DAYS: "3" }).abandonMs).toBe(2 * DAY);
     expect(parsePoolConfig({ OSTACKY_SESSION_POOL_MAX: "abc" }).poolMax).toBe(10);
     expect(parsePoolConfig({ OSTACKY_SESSION_POOL_MAX: "0" }).poolMax).toBe(10);
   });
@@ -50,12 +53,26 @@ describe("session-slots — actividad y elegibilidad", () => {
     expect(isActiveSlot(slot(1), NOW, cfg)).toBe(false);
   });
 
-  it("elegible = terminal o sin request, no activa, sin uso hace más de N días", () => {
-    expect(isRecycleEligible(terminal(1, 8), NOW, cfg)).toBe(true);
-    expect(isRecycleEligible(terminal(1, 3), NOW, cfg)).toBe(false);
-    expect(isRecycleEligible(slot(1, { lastUsedAt: NOW - 8 * DAY }), NOW, cfg)).toBe(true);
-    expect(isRecycleEligible({ ...terminal(1, 8), state: "EXECUTING_INLINE" }, NOW, cfg)).toBe(false);
-    expect(isRecycleEligible({ ...terminal(1, 8), quarantined: true }, NOW, cfg)).toBe(false);
+  it("candidato a reciclaje = terminal, sano y sin uso en la guarda de 15 min", () => {
+    expect(isRecycleCandidate(terminal(1, 8), NOW, cfg)).toBe(true);
+    expect(isRecycleCandidate(terminal(1, 1), NOW, cfg)).toBe(true);
+    expect(isRecycleCandidate(slot(1, { lastUsedAt: NOW - 8 * DAY }), NOW, cfg)).toBe(false);
+    expect(isRecycleCandidate({ ...terminal(1, 8), state: "EXECUTING_INLINE" }, NOW, cfg)).toBe(false);
+    expect(isRecycleCandidate({ ...terminal(1, 8), quarantined: true }, NOW, cfg)).toBe(false);
+    const fresh = { ...terminal(1, 8), lastUsedAt: NOW - 5 * MIN, ownerHeartbeat: NOW - 5 * MIN };
+    expect(isRecycleCandidate(fresh, NOW, cfg)).toBe(false);
+  });
+
+  it("stale abandonable = no terminal y sin heartbeat en la ventana de abandono", () => {
+    const orphan = slot(1, {
+      sessionId: "s1", requestId: "r1", state: "EXECUTING_INLINE",
+      ownerHeartbeat: NOW - 6 * DAY, lastUsedAt: NOW - 6 * DAY,
+    });
+    expect(isStaleAbandonable(orphan, NOW, cfg)).toBe(true);
+    expect(isStaleAbandonable({ ...orphan, ownerHeartbeat: NOW - 1 * DAY }, NOW, cfg)).toBe(false);
+    expect(isStaleAbandonable({ ...orphan, state: "DONE" }, NOW, cfg)).toBe(false);
+    expect(isStaleAbandonable({ ...orphan, quarantined: true }, NOW, cfg)).toBe(false);
+    expect(isStaleAbandonable(slot(1, { ownerHeartbeat: NOW - 6 * DAY }), NOW, cfg)).toBe(false);
   });
 
   it("ABANDONED es terminal: ni activa ni bloquea el reciclaje", () => {
@@ -64,7 +81,7 @@ describe("session-slots — actividad y elegibilidad", () => {
       ownerHeartbeat: NOW - 8 * DAY, lastUsedAt: NOW - 8 * DAY,
     });
     expect(isActiveSlot(abandoned, NOW, cfg)).toBe(false);
-    expect(isRecycleEligible(abandoned, NOW, cfg)).toBe(true);
+    expect(isRecycleCandidate(abandoned, NOW, cfg)).toBe(true);
   });
 });
 
@@ -131,6 +148,19 @@ describe("session-slots — decideSlot", () => {
     const slots = [terminal(1, 20), terminal(2, 9), ...Array.from({ length: 8 }, (_, i) => active(i + 3))];
     const d = decideSlot("nueva", slots, NOW, cfg);
     expect(d).toMatchObject({ kind: "recycle", slot: "pool-01", previousSessionId: "old1" });
+  });
+
+  it("pool lleno de terminales recicla la más vieja sin preguntar", () => {
+    const slots = Array.from({ length: 10 }, (_, i) => terminal(i + 1, 1 + i));
+    const d = decideSlot("nueva", slots, NOW, cfg);
+    expect(d).toMatchObject({ kind: "recycle", slot: "pool-10", previousSessionId: "old10" });
+  });
+
+  it("pool lleno de terminales tocadas hace 5 min: no recicla, pregunta", () => {
+    const slots = Array.from({ length: 10 }, (_, i) => ({
+      ...terminal(i + 1, 1), lastUsedAt: NOW - 5 * MIN, ownerHeartbeat: NOW - 5 * MIN,
+    }));
+    expect(decideSlot("nueva", slots, NOW, cfg).kind).toBe("ask");
   });
 
   it("slots en cuarentena no cuentan como libres ni se reutilizan", () => {

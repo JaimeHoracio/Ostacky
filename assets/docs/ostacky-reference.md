@@ -22,6 +22,13 @@ SYNC: sync_complete→DONE (sólo si la puerta de cierre da checks_passed/not_re
 
 `proceed_to_route` deprecated → no-op alias retorna `{deprecated:true, state:"ROUTE_DECISION_PENDING"}` (compat).
 
+## Pool de slots (session-state-files)
+
+- **Reciclaje bajo presión (A):** con el pool lleno, un slot terminal (sin request, `DONE` o `ABANDONED`), sano y sin uso en `OSTACKY_SESSION_ACTIVE_MIN` (15 min) se reasigna sin preguntar, del `lastUsedAt` más antiguo al más reciente. La edad en días no es condición.
+- **Abandono por inactividad (B2):** si no hay terminal reciclable, un request no-terminal con `ownerHeartbeat` más viejo que `OSTACKY_SESSION_ABANDON_DAYS` (5 días) se marca `ABANDONED` + `staleAbandonedAt` en `sessions/index.json` y se recicla. El archivo del slot no se toca por la marca; si la sesión vuelve antes, su próximo uso reescribe el estado real y limpia el marcador.
+- **Pregunta de capacidad:** sólo cuando todas las slots ocupadas tienen trabajo no-terminal con heartbeat dentro de la ventana de abandono. La sesión sustituida queda `BLOCKED`.
+- `OSTACKY_SESSION_RECYCLE_DAYS` está deprecada: se acepta como alias de `OSTACKY_SESSION_ABANDON_DAYS` y `doctor` lo reporta.
+
 ## Retry / Timeouts
 
 | Tool | Timeout | Reintentos | Fallback |

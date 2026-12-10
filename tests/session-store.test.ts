@@ -84,6 +84,7 @@ describe("session-store — sustitución y heartbeat", () => {
     // Sesión A sin uso hace 9 días → elegible. Ocupamos el resto del pool para forzar reciclaje.
     const idx = readIndex(opencodeDir);
     idx.slots[a.slot].lastUsedAt = NOW - 9 * DAY;
+    idx.slots[a.slot].ownerHeartbeat = NOW - 9 * DAY;
     writeFileSync(join(opencodeDir, "sessions", "index.json"), JSON.stringify(idx));
     for (let i = 2; i <= cfg.poolMax; i++) {
       const s = readIndex(opencodeDir);
@@ -201,6 +202,7 @@ describe("session-store — opt-out de compactación", () => {
     recordCompactOptOut(opencodeDir, "sesA", NOW);
     const idx = readIndex(opencodeDir);
     idx.slots[a.slot].lastUsedAt = NOW - 9 * DAY;
+    idx.slots[a.slot].ownerHeartbeat = NOW - 9 * DAY;
     writeFileSync(join(opencodeDir, "sessions", "index.json"), JSON.stringify(idx));
     for (let i = 2; i <= cfg.poolMax; i++) {
       const s = readIndex(opencodeDir);
@@ -214,5 +216,97 @@ describe("session-store — opt-out de compactación", () => {
     expect(hasCompactOptOut(opencodeDir, "sesA")).toBe(false);
     clearCompactOptOut(opencodeDir, "sesA");
     expect(hasCompactOptOut(opencodeDir, "sesA")).toBe(false);
+  });
+});
+
+describe("session-store — reciclaje bajo presión y abandono por inactividad", () => {
+  function seed(slots: Record<string, any>) {
+    mkdirSync(join(opencodeDir, "sessions"), { recursive: true });
+    writeFileSync(join(opencodeDir, "sessions", "index.json"), JSON.stringify({ version: 1, revision: 1, migrated: true, slots }));
+  }
+  function rec(i: number, patch: Record<string, any> = {}) {
+    const slot = `pool-${String(i).padStart(2, "0")}`;
+    return [slot, {
+      sessionId: `sid-${i}`, sessionName: `Sesión ${i}`, requestId: `r${i}`, changeId: null,
+      state: "EXECUTING_INLINE", ownerHeartbeat: NOW - 6 * DAY, assignedAt: NOW - 10 * DAY,
+      lastUsedAt: NOW - (11 - i) * DAY, overflow: false, quarantined: false,
+      quarantineReason: null, staleAbandonedAt: null, ...patch,
+    }] as const;
+  }
+
+  it("pool lleno de terminales recientes: recicla la más vieja sin preguntar", () => {
+    const slots = Object.fromEntries(Array.from({ length: 10 }, (_, i) => rec(i + 1, {
+      state: "DONE",
+      ownerHeartbeat: NOW - (i + 1) * 30 * 60_000,
+      lastUsedAt: NOW - (i + 1) * 30 * 60_000,
+    })));
+    seed(slots);
+    const r = bindSession({ opencodeDir, sessionId: "nueva", now: NOW, cfg });
+    expect(r).toMatchObject({ kind: "bound", slot: "pool-10" });
+  });
+
+  it("pool lleno de no-terminales huérfanos: los marca ABANDONED y recicla el más viejo", () => {
+    seed(Object.fromEntries(Array.from({ length: 10 }, (_, i) => rec(i + 1))));
+    const r = bindSession({ opencodeDir, sessionId: "nueva", now: NOW, cfg });
+    expect(r.kind).toBe("bound");
+    if (r.kind === "bound") {
+      expect(r.slot).toBe("pool-01");
+      expect(r.notify.join(" ")).toContain("Se liberaron 10 slot(s)");
+    }
+    const idx = readIndex(opencodeDir);
+    expect(idx.slots["pool-10"].state).toBe("ABANDONED");
+    expect(idx.slots["pool-10"].staleAbandonedAt).toBe(NOW);
+    expect(idx.slots["pool-01"].sessionId).toBe("nueva");
+  });
+
+  it("pool lleno de no-terminales con actividad reciente: sigue preguntando", () => {
+    const slots = Object.fromEntries(Array.from({ length: 10 }, (_, i) => rec(i + 1, {
+      ownerHeartbeat: NOW - DAY, lastUsedAt: NOW - DAY,
+    })));
+    seed(slots);
+    const r = bindSession({ opencodeDir, sessionId: "nueva", now: NOW, cfg });
+    expect(r.kind).toBe("ask");
+  });
+
+  it("recicla un overflow stale antes de crear otra extensión confirmada", () => {
+    const slots = Object.fromEntries(Array.from({ length: 10 }, (_, i) => rec(i + 1, {
+      ownerHeartbeat: NOW - 60_000,
+      lastUsedAt: NOW - 60_000,
+    })));
+    slots["pool-11"] = rec(11, {
+      overflow: true,
+      ownerHeartbeat: NOW - 6 * DAY,
+      lastUsedAt: NOW - 6 * DAY,
+    })[1];
+    seed(slots);
+
+    const result = bindSession({ opencodeDir, sessionId: "nueva", now: NOW, cfg, allowOverflow: true });
+
+    expect(result).toMatchObject({ kind: "bound", slot: "pool-11" });
+    expect(readIndex(opencodeDir).slots["pool-12"]).toBeUndefined();
+  });
+
+  it("recordRequestSummary limpia la marca de abandono al volver la sesión", () => {
+    seed(Object.fromEntries([rec(1, { state: "ABANDONED", staleAbandonedAt: NOW - DAY })]));
+    recordRequestSummary(opencodeDir, "sid-1", { requestId: "r1", changeId: null, state: "SPECIFICATION" }, NOW);
+    const idx = readIndex(opencodeDir);
+    expect(idx.slots["pool-01"].state).toBe("SPECIFICATION");
+    expect(idx.slots["pool-01"].staleAbandonedAt).toBeNull();
+  });
+
+  it("bindSession restaura estado y limpia marca si vuelve el dueño tras B2", () => {
+    seed(Object.fromEntries([rec(1, { state: "ABANDONED", staleAbandonedAt: NOW - DAY })]));
+    writeFileSync(
+      slotPath(opencodeDir, "pool-01"),
+      JSON.stringify({ state: "EXECUTING_INLINE", revision: 5, requestId: "r1", changeId: "feature-x" }),
+    );
+
+    const result = bindSession({ opencodeDir, sessionId: "sid-1", now: NOW, cfg });
+
+    expect(result).toMatchObject({ kind: "bound", slot: "pool-01" });
+    expect(readIndex(opencodeDir).slots["pool-01"]).toMatchObject({
+      state: "EXECUTING_INLINE",
+      staleAbandonedAt: null,
+    });
   });
 });

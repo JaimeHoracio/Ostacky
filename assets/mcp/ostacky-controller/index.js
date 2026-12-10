@@ -790,6 +790,17 @@ class OstackyController {
         };
     }
 
+    async recordPoolAuditEvents(events = []) {
+        this.#load();
+        if (!Array.isArray(events) || events.length === 0) return 0;
+        for (const event of events) {
+            if (!event || typeof event.decision !== 'string' || typeof event.reasoning !== 'string') continue;
+            await this.#audit(this.#state?.state || 'WARN', event.decision, event.reasoning);
+        }
+        await this.#flushAudit(true);
+        return events.length;
+    }
+
     /** Observador de ediciones por archivo (aviso concurrent_edit); lo fija el entry point. */
     setFileEditObserver(fn) {
         this.#fileEditObserver = typeof fn === 'function' ? fn : null;
@@ -3817,7 +3828,7 @@ function bindCallerSlot(params, ctx) {
         replaceSlot: (params && params.replaceSlot) || null,
         allowOverflow: !!(params && params.allowExtension),
     });
-    if (res.kind === 'blocked') return { block: { error: `BLOCKED: ${res.reason}` }, notice: [] };
+    if (res.kind === 'blocked') return { block: { error: `BLOCKED: ${res.reason}` }, notice: [], auditEvents: [] };
     if (res.kind === 'ask') {
         const now = Date.now();
         return {
@@ -3837,10 +3848,11 @@ function bindCallerSlot(params, ctx) {
                 })),
             },
             notice: [],
+            auditEvents: [],
         };
     }
     controller.rebindStatePath(res.statePath);
-    return { block: null, notice: res.notify };
+    return { block: null, notice: res.notify, auditEvents: res.auditEvents ?? [] };
 }
 
 // ── Cola in-process (fix-consume-race-lock) ──────────────────────────────────
@@ -3872,7 +3884,7 @@ function safeHandler(fn, options = {}) {
         // tomarlo dejaba una ventana donde otro proceso escribía y el persist
         // posterior revertía esa escritura (lost update).
         let heldLock = false;
-        let slotGate = { block: null, notice: [] };
+        let slotGate = { block: null, notice: [], auditEvents: [] };
         controller.takeNotices();
         try {
             controller.setCallerSession(extractCallerSessionId(ctx));
@@ -3885,6 +3897,11 @@ function safeHandler(fn, options = {}) {
             heldLock = await controller.beginWrite();
             controller.reloadFresh();
         } catch {}
+        if (slotGate.auditEvents?.length) {
+            try {
+                await controller.recordPoolAuditEvents(slotGate.auditEvents);
+            } catch {}
+        }
         const endOp = () => {
             if (!heldLock) return;
             heldLock = false;

@@ -8,7 +8,7 @@
       "file": "assets/agents/ostacky.md",
       "description": "Orquestador con recuperación automática (nunca se congela), ruteo por nivel de impacto, controller MCP con SDK oficial, edición segura con fallback inline, y delegación en OpenSpec + Superpowers. v0.11.3: prune de skills obsoletas, lastHandoff, getAvailableTransitions, consecutiveFailures real, mem_session_summary automático al cierre.",
       "version": "0.11.3",
-      "sha256": "436c0c9472ba68c29e5c6f3abc11e607c0ac55e0e269dba4b086ffd6cff6702b"
+      "sha256": "5fc9af6d65edcaf2fb3480fbd914bd1eafa3cf5b100045a335af8bac9a4d0ffb"
     }
   ],
   "commands": [
@@ -34,7 +34,7 @@
       "description": "Máquina de estados persistida con @modelcontextprotocol/server SDK. v0.11.3: 22 tools (incluye set_handoff, get_handoff, clear_handoff, get_available_transitions funcional). Bugfixes: consecutiveFailures real, lastHandoff state, defaultChoice persistido. Robustez: degraded mode automático tras 3 fallos, persistence condicional para Nivel 0, prune de skills obsoletas.",
       "version": "0.11.3",
       "sha256": "3494c999daa896ead605550ade2e570f7e9d1b5e42b9613be0542df7c2314ea2",
-      "sourceSha256": "860b21b6611390c95ed28fca599df68aafb692ef30bef227c9304ef67f975574"
+      "sourceSha256": "a66c2edfe3cc1cf37eb11f8b72742916a701a84a93d592ac2da152e67eab4fd5"
     },
     {
       "name": "openspec",
