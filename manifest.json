@@ -8,7 +8,7 @@
       "file": "assets/agents/ostacky.md",
       "description": "Orquestador con recuperación automática (nunca se congela), ruteo por nivel de impacto, controller MCP con SDK oficial, edición segura con fallback inline, y delegación en OpenSpec + Superpowers. v0.11.4: prune de skills obsoletas, lastHandoff, getAvailableTransitions, consecutiveFailures real, mem_session_summary automático al cierre.",
       "version": "0.11.4",
-      "sha256": "0414020a27f796aeba60b1160125baa67a46355f432717f4741962c819253ead"
+      "sha256": "1f9ebce14cf201796f98d3e7fc44c89230565444fe78cb3a6ddb324f7b569b70"
     }
   ],
   "commands": [
@@ -33,8 +33,8 @@
       "file": "assets/mcp/ostacky-controller/",
       "description": "Máquina de estados persistida con @modelcontextprotocol/server SDK. v0.11.4: 22 tools (incluye set_handoff, get_handoff, clear_handoff, get_available_transitions funcional). Bugfixes: consecutiveFailures real, lastHandoff state, defaultChoice persistido. Robustez: degraded mode automático tras 3 fallos, persistence condicional para Nivel 0, prune de skills obsoletas.",
       "version": "0.11.4",
-      "sha256": "fa1dda1eb1e540f6dafde31298938cb83fab8d75577683983da7a1ea8816eb40",
-      "sourceSha256": "7178ff0903777cf3a7d30a1d5aa74adf4ef1ecc8d4ed46637267b03435c4d538"
+      "sha256": "c10e93c784fa64c81e8e8eee54549d8d80887afc0e79436bb7db3a2cf20cd251",
+      "sourceSha256": "1e633c6b7722d06728ba5fda3f97d576ff142b281bafaced4bae4a627746649f"
     },
     {
       "name": "openspec",
@@ -58,7 +58,7 @@
       "file": "assets/skills/execution-mode-evaluation/SKILL.md",
       "description": "Skill de análisis de modo de ejecución — output reconciliado con controller snapshot contract (recommendation field)",
       "version": "0.11.4",
-      "sha256": "697281515bf9ffc34278da1d49cd2c745eb2235ca544333a71b810e1c92d2406"
+      "sha256": "1dfc58e673b07a067de2796c3b64df3cc71afe7669191f7cc83b2e92f5d16d3e"
     },
     {
       "name": "tdd",
@@ -87,6 +87,13 @@
       "description": "Skill de revisión de código (Superpowers)",
       "version": "0.11.4",
       "sha256": "b19650ed4d1d4d9857a4dd5b7e08e91328a1a1fc9c45bcc2fb600fa9d0213279"
+    },
+    {
+      "name": "blind-review",
+      "file": "assets/skills/blind-review/SKILL.md",
+      "description": "Skill de review ciego spec↔código como condición de closeout (gate task-correctness-review): paquete curado, checklist congelada, severidad con techo de evidencia",
+      "version": "0.11.4",
+      "sha256": "072309cc846a1e8cb080985dd3999d124f48a3874064e6b128d39785647474d9"
     },
     {
       "name": "receiving-code-review",

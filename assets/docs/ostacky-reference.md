@@ -93,19 +93,21 @@ Cubre `read`/`grep`/`glob`/`read_mcp_resource` y **`shell`** cuando el comando r
 
 ## Cierre verificable (closeout gate)
 
-`implementation_complete` y `sync_complete` comparten una única puerta interna. Al registrar el run (`record_execution_analysis` o `set_expected_tasks`) el controlador fija `closeoutRun = {changeId, source, taskIds, checks}`; el cierre re-evalúa esa lista contra el disco y la evidencia observada.
+`implementation_complete` y `sync_complete` comparten una única puerta interna. Al registrar el run (`record_execution_analysis` o `set_expected_tasks`) el controlador fija `closeoutRun = {changeId, source, taskIds, checks, reviewRequired}`; el cierre re-evalúa esa lista contra el disco y la evidencia observada.
 
 Resultados:
 
 | outcome | cuándo | efecto |
 |---------|--------|--------|
-| `checks_passed` | todo COMPLETED, declaraciones presentes y verdes, fingerprints frescos | transiciona (`SYNC` o `DONE`) |
-| `incomplete` | pending, declaración faltante/roja, `tasks.md` ausente/vacío/cambiado, o fingerprint stale | NO transiciona; devuelve `pending`, `staleFiles`, `failures` |
+| `checks_passed` | todo COMPLETED, declaraciones presentes y verdes, fingerprints frescos y, si `reviewRequired`, review ciego válido posterior a la última edición | transiciona (`SYNC` o `DONE`) |
+| `incomplete` | pending, declaración faltante/roja, `tasks.md` ausente/vacío/cambiado, fingerprint stale, o review ausente/anterior a la última mutación/con findings bloqueantes | NO transiciona; devuelve `pending`, `staleFiles`, `failures` |
 | `not_required` | Level 0 DIRECT sin tareas | transiciona, sin exigir checks |
 | `forced_unverified` | `force:true` con confirmación humana y evidencia incompleta (D4) | NO transiciona: queda en ejecución y audita `FORCE` |
 | `not_covered` | plan Superpowers sin registrar | NO transiciona ni reporta `checks_passed` |
 
 Reglas: `source: tasks.md` se re-parsea en cada cierre y falla si cambian IDs o declaraciones entre cierres; `source: inline` usa `checks` del snapshot (`taskVerifications`/`checks`); un run rastreado Level ≠ 0 exige una declaración `— verificar:` por tarea completada, y `verify_task` sin declaración devuelve `ok:false`. `sync_complete` no tiene `force`: con evidencia incompleta responde error y deja el estado en `SYNC`. Para descartar trabajo se usa `block`/`abandon`; `abandon` desde `BLOCKED` termina en `ABANDONED` (D6), nunca en `DONE`.
+
+**Review ciego (`reviewEvidence`):** un run con `reviewRequired` (nivel 1+, o 0+1 con API en el snapshot) exige además evidencia de review independiente. La escribe únicamente `record_review({verdict, findings})`, válida solo en EXECUTING_*: persiste `{ts, lastMutationTs, verdict, findings}` y el gate la da por válida solo con `verdict: "pass"`, sin findings bloqueantes y con `ts` posterior a la última edición observada (un fix tras el review lo invalida: hace falta re-review). Severidad con techo de evidencia: todo finding exige `codeRef` (sin él, el registro se rechaza); declararse `critical|high|medium` sin `specRef` degrada a `low` conservando `declaredSeverity`; `kind: "spec_ambiguity"` se fuerza a `medium`, exige `specRef` (sin él el registro se rechaza) y escala a un humano. El despacho (skill `blind-review`, paquete spec+tasks+manifiesto+diff sin chat ni resumen del implementador, checklist congelada antes de leer código) es responsabilidad del orquestador en INLINE y SUBAGENT por igual. **Límites:** el revisor comparte clase de modelo con el implementador (independencia contextual, no garantizada); cuesta un despacho por run requerido; sin el plugin que registre mutaciones, la posterioridad temporal se degrada (sin `lastMutationTs` la evidencia por sí sola basta, igual que `test:` sin timestamps falla cerrado — acá se acepta por compatibilidad con fixes vía shell, que el plugin no observa como mutación).
 
 ## Force gate (human confirmation, D4)
 

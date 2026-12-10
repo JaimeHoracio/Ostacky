@@ -170,6 +170,7 @@ Para cada fase de `tasks.md`, evaluar intra-fase:
 | `sequentialDeps` | Dependencias secuenciales entre tasks |
 | `estLines` | Estimación conservadora |
 | `hasExplicitContract` | `true` si design.md explicita contratos |
+| `hasAPI` | `true` si el cambio toca API pública (el de discovery sirve si no lo repetís) — alimenta `reviewRequired` en 0+1 del gate de review ciego |
 | `expectedTaskIds` | **Obligatorio** cuando `taskCount>0` — gate del controller |
 | `taskCount` | Total tasks, debe coincidir con `expectedTaskIds.length` |
 

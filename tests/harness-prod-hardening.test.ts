@@ -577,6 +577,9 @@ describe('11.2 progresión visible post-INLINE', () => {
     const v = await c.verifyIntegrity();
     expect(v.ok).toBe(true);
     expect(v.pending.length).toBe(0);
+    // task-correctness-review-gate: un run 1+ exige review ciego registrado para cerrar.
+    const rv = await c.recordReview({ verdict: 'pass', findings: [] });
+    expect(rv.error).toBeUndefined();
     const imp = await c.implementationComplete({});
     expect(imp.state).toBe('SYNC');
   });

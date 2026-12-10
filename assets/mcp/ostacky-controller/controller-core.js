@@ -104,6 +104,8 @@ export const DEFAULT_STATE = {
   routeDecisionId: null,
   routeChoice: null,
   level: null,
+  // task-correctness-review-gate: API pública detectada en discovery (alimenta reviewRequired en 0+1).
+  hasAPI: false,
   executionDecisionId: null,
   executionMode: null,
   snapshots: { codegraph: null, execution: null },
@@ -118,6 +120,9 @@ export const DEFAULT_STATE = {
   // verifiable-task-closeout: lista de tareas y declaraciones fijadas al registrar el run.
   // { changeId, source: 'tasks.md'|'inline'|'superpowers'|'none', taskIds, checks: Record<string,string> }
   closeoutRun: null,
+  // task-correctness-review-gate: evidencia del reviewer ciego registrada con record_review.
+  // { ts, lastMutationTs, verdict: 'pass'|'findings', findings: [{severity, declaredSeverity?, kind?, specRef?, codeRef, detail}] }
+  reviewEvidence: null,
   auditSeq: 0,
   degraded: false,
   schemaVersion: 2,

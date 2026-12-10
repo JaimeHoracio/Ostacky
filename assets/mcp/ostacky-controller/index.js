@@ -424,7 +424,7 @@ function sameStringSet(a, b) {
 }
 
 /** Construye el `closeoutRun` que se fija al registrar el run. */
-function buildCloseoutRun(snapshot, changeId, tasksMdIds, expectedTasks, taskVerifs) {
+function buildCloseoutRun(snapshot, changeId, tasksMdIds, expectedTasks, taskVerifs, level) {
     const source =
         snapshot?.source === 'superpowers' || snapshot?.planSource === 'superpowers'
             ? 'superpowers'
@@ -437,11 +437,18 @@ function buildCloseoutRun(snapshot, changeId, tasksMdIds, expectedTasks, taskVer
     for (const [tid, v] of Object.entries(taskVerifs || {})) {
         if (typeof v === 'string' && v.trim()) checks[tid] = v.trim();
     }
+    // task-correctness-review-gate: el review ciego se exige en 1+ siempre y en 0+1 solo con API.
+    const effectiveLevel = level || snapshot?.level || null;
+    const reviewRequired =
+        snapshot?.reviewRequired === true ||
+        effectiveLevel === '1+' ||
+        (effectiveLevel === '0+1' && snapshot?.hasAPI === true);
     return {
         changeId: changeId || null,
         source,
         taskIds: Array.isArray(expectedTasks) ? [...expectedTasks] : [],
         checks,
+        reviewRequired,
     };
 }
 
@@ -1652,6 +1659,8 @@ class OstackyController {
             snapshots: { codegraph: null, execution: null },
             tasks: {},
             fileFingerprints: {},
+            reviewEvidence: null,
+            closeoutRun: null,
             expectedTasks: null,
             expectedTaskCount: null,
             consumeFailedCount: 0,
@@ -1770,10 +1779,15 @@ class OstackyController {
             routeChoice: defaultChoice,
             shownToUser,
         };
+        // task-correctness-review-gate: hasAPI sobrevive a la compresión del snapshot
+        // persistido en el state, para que el gate de review de un 0+1 con API no dependa
+        // de que el snapshot de ejecución lo repita.
+        const discoveryHasAPI = !!(snapshot?.hasAPI || snapshot?.reasoning?.hasAPI || snapshot?.hasExplicitContract);
         await this.#transition(to, {
             routeDecisionId: routeDecisionId || 'route-' + Date.now(),
             routeChoice: defaultChoice, // O2: persist default suggested choice
             level, // O1: persist level for conditional persistence
+            hasAPI: discoveryHasAPI,
             snapshots: { ...this.#state.snapshots, codegraph: compressedSnapshot },
             lastProposal,
         });
@@ -2118,12 +2132,19 @@ class OstackyController {
             }
         }
         // verifiable-task-closeout: fijar la lista (IDs + declaraciones) al registrar el run.
+        // task-correctness-review-gate: si el snapshot de ejecución no trae hasAPI, heredá
+        // el de discovery (persistido en el state) para que reviewRequired en 0+1 no dependa
+        // de que execution-mode-evaluation lo repita.
+        if (snapshot && typeof snapshot === 'object' && snapshot.hasAPI === undefined && this.#state.hasAPI === true) {
+            snapshot = { ...snapshot, hasAPI: true };
+        }
         const closeoutRun = buildCloseoutRun(
             snapshot,
             this.#state.changeId,
             tasksMdIds,
             expectedTasks,
-            taskVerifs
+            taskVerifs,
+            this.#state.level
         );
         // 8.1/8.2: lastProposal for execution — reasoning con plan
         let execShown = false;
@@ -2428,6 +2449,23 @@ class OstackyController {
             const res = evaluateDeclaredCheck(verif, task, this.#state, this.#statePath);
             if (!res.ok) failures.push(`${id}: ${verif} — ${res.reason}`);
         }
+        // task-correctness-review-gate: el run exige evidencia de review ciego válida.
+        // Válida = verdict pass, sin findings bloqueantes registrados, y posterior a la
+        // última mutación observada (un fix posterior al review lo invalida: re-review).
+        if (run.reviewRequired) {
+            const ev = this.#state.reviewEvidence;
+            const blocking = Array.isArray(ev?.findings)
+                ? ev.findings.filter((f) => f && (f.severity === 'critical' || f.severity === 'high' || f.severity === 'medium'))
+                : [];
+            const lastMut = typeof this.#state.lastMutationTs === 'number' ? this.#state.lastMutationTs : null;
+            const reviewOk =
+                !!ev &&
+                ev.verdict === 'pass' &&
+                blocking.length === 0 &&
+                typeof ev.ts === 'number' &&
+                (lastMut === null || ev.ts >= lastMut);
+            if (!reviewOk) failures.push('sin review ciego válido posterior a la última edición');
+        }
         // Fingerprints stale o faltantes (misma regla que el gate previo).
         const staleFiles = [];
         const seenFp = new Set();
@@ -2494,11 +2532,14 @@ class OstackyController {
             const detail = [pendingMsg, staleMsg, verifMsg].filter(Boolean).join(' ');
             const isVerif = failures.length > 0;
             return {
-                error: isVerif
-                    ? `verification failed - No puedo cerrar: ${failures.length} verificación(es) fallida(s)`
-                    : staleFiles.length > 0
-                      ? `stale fingerprints - No puedo cerrar: ${pending.length} task(s) pendiente(s) y ${staleFiles.length} archivo(s) stale`
-                      : `tasks incomplete - No puedo cerrar: te faltan ${pending.length} task(s) por completar`,
+                // task-correctness-review-gate: con tasks pending el motivo primario es
+                // la incompletitud (un failure de review no debe taparlo).
+                error:
+                    pending.length > 0
+                        ? `tasks incomplete - No puedo cerrar: te faltan ${pending.length} task(s) por completar`
+                        : isVerif
+                          ? `verification failed - No puedo cerrar: ${failures.length} verificación(es) fallida(s)`
+                          : `stale fingerprints - No puedo cerrar: ${pending.length} task(s) pendiente(s) y ${staleFiles.length} archivo(s) stale`,
                 outcome: 'incomplete',
                 state: this.#state.state,
                 pending,
@@ -2716,11 +2757,12 @@ class OstackyController {
                 if (!this.#state.taskVerificationResults) this.#state.taskVerificationResults = {};
             } catch {}
             this.#state.closeoutRun = buildCloseoutRun(
-                null,
+                { hasAPI: this.#state.hasAPI === true, reviewRequired: this.#state.closeoutRun?.reviewRequired === true },
                 this.#state.changeId,
                 tasksMdIds,
                 this.#state.expectedTasks,
-                this.#state.taskVerifications
+                this.#state.taskVerifications,
+                this.#state.level
             );
             await this.#persist();
             await this.#audit(
@@ -2740,12 +2782,12 @@ class OstackyController {
             this.#state.expectedTasks = [...taskIds];
             this.#state.expectedTaskCount = taskIds.length;
             this.#state.taskVerifications = null;
-            this.#state.closeoutRun = buildCloseoutRun(null, this.#state.changeId, [], this.#state.expectedTasks, null);
+            this.#state.closeoutRun = buildCloseoutRun({ hasAPI: this.#state.hasAPI === true, reviewRequired: this.#state.closeoutRun?.reviewRequired === true }, this.#state.changeId, [], this.#state.expectedTasks, null, this.#state.level);
         } else if (typeof taskCount === 'number' && taskCount > 0) {
             this.#state.expectedTasks = null;
             this.#state.expectedTaskCount = taskCount;
             this.#state.taskVerifications = null;
-            this.#state.closeoutRun = buildCloseoutRun(null, this.#state.changeId, [], [], null);
+            this.#state.closeoutRun = buildCloseoutRun({ hasAPI: this.#state.hasAPI === true, reviewRequired: this.#state.closeoutRun?.reviewRequired === true }, this.#state.changeId, [], [], null, this.#state.level);
         } else {
             return { error: 'taskIds (array) or taskCount (number) required' };
         }
@@ -2855,6 +2897,96 @@ class OstackyController {
             completed: Object.keys(this.#state.tasks).filter((k) => this.#state.tasks[k].status === 'COMPLETED').length,
             expected: this.#state.expectedTaskCount ?? this.#state.expectedTasks?.length ?? null,
             state: this.#state.state,
+        };
+    }
+
+    /**
+     * task-correctness-review-gate: registra la evidencia del reviewer ciego.
+     * Solo en EXECUTING_* (sin transición: no cambia el estado, como verify_integrity).
+     * Validación mecánica anti-falso-positivo: todo finding exige codeRef; el que se
+     * declara bloqueante sin specRef se degrada a low (declaredSeverity conserva lo
+     * declarado); spec_ambiguity se fuerza a medium. Verdict pass con bloqueantes → error.
+     */
+    async recordReview({ verdict, findings } = {}) {
+        this.#load();
+        const denied = await this.#foreignOwnerError('record_review');
+        if (denied) return denied;
+        if (this.#state.state !== 'EXECUTING_INLINE' && this.#state.state !== 'EXECUTING_SUBAGENTS') {
+            return this.#makeError(`Cannot record review from state ${this.#state.state}`, 'record_review');
+        }
+        if (verdict !== 'pass' && verdict !== 'findings') {
+            return { error: `invalid verdict: ${verdict} (expected "pass" or "findings")` };
+        }
+        const rawFindings = Array.isArray(findings) ? findings : [];
+        const SEVERITIES = ['critical', 'high', 'medium', 'low'];
+        const normalized = [];
+        for (let i = 0; i < rawFindings.length; i++) {
+            const f = rawFindings[i] || {};
+            const severity = f.severity;
+            if (!SEVERITIES.includes(severity)) {
+                return { error: `finding[${i}] invalid severity: ${severity} (expected critical|high|medium|low)` };
+            }
+            if (typeof f.codeRef !== 'string' || !f.codeRef.trim()) {
+                return {
+                    error: `finding[${i}] sin codeRef: todo hallazgo exige ubicación en el código (archivo:línea)`,
+                };
+            }
+            if (typeof f.detail !== 'string' || !f.detail.trim()) {
+                return { error: `finding[${i}] sin detail: describí el hallazgo en una frase` };
+            }
+            const specRef = typeof f.specRef === 'string' && f.specRef.trim() ? f.specRef.trim() : null;
+            const kind = typeof f.kind === 'string' && f.kind.trim() ? f.kind.trim() : null;
+            // spec_ambiguity versa sobre un texto del spec: sin specRef no hay ambigüedad
+            // que escalar, y degradarla a low la haría cerrar con verdict pass en silencio.
+            if (kind === 'spec_ambiguity' && !specRef) {
+                return { error: `finding[${i}] spec_ambiguity sin specRef: citá el texto ambiguo del spec (archivo:sección)` };
+            }
+            let effective = severity;
+            if (kind === 'spec_ambiguity') effective = 'medium';
+            let declaredSeverity = effective !== severity ? severity : null;
+            const isBlocking = (s) => s === 'critical' || s === 'high' || s === 'medium';
+            if (isBlocking(effective) && !specRef) {
+                declaredSeverity = effective;
+                effective = 'low';
+            }
+            const entry = {
+                severity: effective,
+                ...(declaredSeverity ? { declaredSeverity } : {}),
+                ...(kind ? { kind } : {}),
+                ...(specRef ? { specRef } : {}),
+                codeRef: f.codeRef.trim(),
+                detail: f.detail.trim(),
+            };
+            normalized.push(entry);
+        }
+        const blocking = normalized.filter(
+            (f) => f.severity === 'critical' || f.severity === 'high' || f.severity === 'medium'
+        );
+        if (verdict === 'pass' && blocking.length > 0) {
+            return {
+                error: `verdict "pass" con ${blocking.length} finding(s) bloqueante(s): registrá verdict "findings", corregí y re-revisá con un reviewer nuevo`,
+                blocking: blocking.length,
+            };
+        }
+        this.#state.reviewEvidence = {
+            ts: Date.now(),
+            lastMutationTs: typeof this.#state.lastMutationTs === 'number' ? this.#state.lastMutationTs : null,
+            verdict,
+            findings: normalized,
+        };
+        await this.#persist();
+        await this.#audit(
+            this.#state.state,
+            'record_review',
+            `verdict=${verdict} findings=${normalized.length} blocking=${blocking.length}`
+        );
+        await this.#flushAudit(true);
+        return {
+            ok: true,
+            verdict,
+            findings: normalized.length,
+            blocking: blocking.length,
+            degraded: normalized.filter((f) => f.declaredSeverity).length,
         };
     }
 
@@ -4215,6 +4347,33 @@ server.registerTool(
         },
         { maxRetries: 1 }
     )
+);
+
+server.registerTool(
+    'record_review',
+    {
+        description:
+            'Record blind-reviewer evidence (task-correctness-review-gate). Only in EXECUTING_*. Blocking findings require specRef+codeRef; without specRef severity caps at low.',
+        inputSchema: z.object({
+            verdict: z.enum(['pass', 'findings']).describe('Reviewer verdict'),
+            findings: z
+                .array(
+                    z.object({
+                        severity: z.enum(['critical', 'high', 'medium', 'low']),
+                        kind: z.string().optional().describe('Optional kind, e.g. spec_ambiguity'),
+                        specRef: z.string().optional().describe('Spec citation (file:section) — required to block'),
+                        codeRef: z.string().optional().describe('Code citation (file:line) — always required'),
+                        detail: z.string().describe('One-sentence finding'),
+                    })
+                )
+                .optional()
+                .describe('Reviewer findings'),
+        }),
+    },
+    safeHandler(async ({ verdict, findings }) => {
+        log('tool:record_review', { verdict });
+        return await controller.recordReview({ verdict, findings });
+    })
 );
 
 server.registerTool(

@@ -109,7 +109,7 @@ Router `brainstorming`↔`OpenSpec` por `level`/`estLines`/`fileCount`/`hasAPI` 
 
 ### 5. Sync y cierre
 
-1. Tests + review
+1. Tests → review ciego → `record_review`. Si el run requiere review (`closeoutRun.reviewRequired`: nivel 1+, o 0+1 con API), SHALL despachar un subagente read-only con la skill `blind-review` —paquete spec+`tasks.md`+manifiesto+diff, sin chat, sin resumen del implementador y sin Engram— y registrar su salida con `record_review({verdict, findings})`. Vale INLINE y SUBAGENT: cambia quién implementa, no quién verifica. Findings bloqueantes (`critical|high|medium` con cita doble): fix + re-review con otro subagente nuevo acotado a los findings + nuevo `record_review` con `pass`; findings `low`: advisory al handoff, no bloquean. Sin `record_review` válido posterior a la última edición el cierre devuelve failure de review y NO hay `checks_passed`: prohibido declarar listo con otro outcome. Nivel 0 exento.
 2. `saveSessionClose` → `mem_session_summary` + `set_handoff` paralelo
 3. `verifyIntegrity` → **si `pending.length > 0` NO llames `implementation_complete`**; lista explícita `Te faltan N tasks: [...]` y pide `complete_task`. Si `staleFiles.length > 0` por refino post-complete (archivo ya correcto, sin edición pendiente): llamá `refresh_fingerprint({filePath})` por cada archivo y reintentá `implementation_complete` sin `force`. Solo si `pending === 0` y `staleFiles === 0`, `implementation_complete` → `sync_complete`. **NUNCA llames `implementation_complete` automáticamente con pendientes** — espera a que el usuario complete o escriba literal `"confirmo forzar"` para `force:true` (queda auditado). Vale para SPEC y DIRECT, INLINE y SUBAGENTS.
 
