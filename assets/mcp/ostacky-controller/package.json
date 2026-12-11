@@ -1,10 +1,10 @@
 {
-    "name": "ostacky-controller",
-    "version": "0.9.6",
-    "private": true,
-    "type": "module",
-    "dependencies": {
-        "@modelcontextprotocol/server": "^2.0.0",
-        "zod": "^4.0.0"
-    }
+  "name": "ostacky-controller",
+  "version": "0.11.5",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.0.0",
+    "zod": "^4.0.0"
+  }
 }

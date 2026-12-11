@@ -684,3 +684,90 @@ describe('12.1 EXECUTION_ANALYSIS recovery — fix-execution-analysis-validation
     expect(ok.executionDecisionId).toBe('e-retry');
   });
 });
+
+describe('bundle-freshness: undeclaredTasks fail-fast', () => {
+  const setupExec = async () => {
+    const statePath = join(tmp, '.opencode', 'ostacky-state.json');
+    mkdirSync(join(tmp, '.opencode'), { recursive: true });
+    const c = new OstackyController({ statePath });
+    await c.startRequest({ requestId: 'undeclared-test' });
+    await c.recordDiscovery({ level: '1+', routeDecisionId: 'r1', snapshot: { symbols: [{ name: 'a', kind: 'fn', file: 'src/a.ts' }], files: [], callPaths: [] } });
+    await c.consumeRouteDecision({ decisionId: 'r1', choice: 'SPEC' });
+    await c.specComplete();
+    return { c, statePath };
+  };
+  const execSnapshot = (extra: any = {}) => ({
+    recommendation: 'INLINE',
+    reasons: ['test'],
+    codegraphUsed: ['x'],
+    taskCount: 2,
+    expectedTaskIds: ['T1', 'T2'],
+    estLines: 10,
+    files: ['a.ts'],
+    sharedFiles: {},
+    fileClusters: [],
+    clusterCount: 1,
+    sequentialDeps: [],
+    hasExplicitContract: false,
+    filesPerTask: {},
+    globalRuleTriggered: '1',
+    ...extra,
+  });
+
+  it('recordExecutionAnalysis sin checks devuelve undeclaredTasks y audita WARN', async () => {
+    const { c } = await setupExec();
+    const res: any = await c.recordExecutionAnalysis({ executionDecisionId: 'e1', snapshot: execSnapshot() });
+    expect(res.undeclaredTasks).toEqual(['T1', 'T2']);
+    const s: any = await c.getState();
+    expect(s.audit.some((a: any) => a.phase === 'WARN' && a.decision === 'undeclared_checks')).toBe(true);
+  });
+
+  it('recordExecutionAnalysis con checks devuelve undeclaredTasks vacío', async () => {
+    const { c } = await setupExec();
+    const res: any = await c.recordExecutionAnalysis({
+      executionDecisionId: 'e1',
+      snapshot: execSnapshot({ checks: { T1: 'file:a.ts contiene x', T2: 'file:b.ts contiene y' } }),
+    });
+    expect(res.undeclaredTasks).toEqual([]);
+  });
+
+  it('setExpectedTasks repara el run: sin checks avisa, con taskVerifications cierra checks_passed', async () => {
+    const { c } = await setupExec();
+    await c.recordExecutionAnalysis({ executionDecisionId: 'e1', snapshot: execSnapshot() });
+    await c.consumeExecutionDecision({ decisionId: 'e1', mode: 'INLINE' });
+
+    const bare: any = await c.setExpectedTasks({ taskIds: ['T1', 'T2'] });
+    expect(bare.undeclaredTasks).toEqual(['T1', 'T2']);
+
+    const repaired: any = await c.setExpectedTasks({
+      taskIds: ['T1', 'T2'],
+      taskVerifications: { T1: 'file:a.ts contiene x', T2: 'file:b.ts contiene y' },
+    });
+    expect(repaired.undeclaredTasks).toEqual([]);
+
+    writeFileSync(join(tmp, 'a.ts'), 'x');
+    writeFileSync(join(tmp, 'b.ts'), 'y');
+    const done1: any = await c.completeTask({ taskId: 'T1', filePath: 'a.ts' });
+    expect(done1.error ?? done1.verificationFailed).toBeUndefined();
+    const done2: any = await c.completeTask({ taskId: 'T2', filePath: 'b.ts' });
+    expect(done2.error ?? done2.verificationFailed).toBeUndefined();
+
+    const review: any = await c.recordReview({ verdict: 'pass', findings: [] });
+    expect(review.ok).toBe(true);
+    const fin: any = await c.implementationComplete({});
+    expect(fin.outcome).toBe('checks_passed');
+  });
+
+  it('rama tasks.md sin marcadores también devuelve undeclaredTasks (F7 blind review)', async () => {
+    const statePath = join(tmp, '.opencode', 'ostacky-state.json');
+    mkdirSync(join(tmp, '.opencode'), { recursive: true });
+    mkdirSync(join(tmp, 'openspec', 'changes', 'chg-x'), { recursive: true });
+    writeFileSync(join(tmp, 'openspec', 'changes', 'chg-x', 'tasks.md'), '- [ ] T1 algo\n- [ ] T2 otra\n');
+    const c = new OstackyController({ statePath });
+    await c.startRequest({ requestId: 'md-test', changeId: 'chg-x' });
+    await c.recordDiscovery({ level: '1+', routeDecisionId: 'r1', snapshot: { symbols: [{ name: 'a', kind: 'fn', file: 'src/a.ts' }], files: [], callPaths: [] } });
+    const res: any = await c.setExpectedTasks({ taskIds: ['T1', 'T2'] });
+    expect(res.source).toBe('tasks.md');
+    expect(res.undeclaredTasks).toEqual(['T1', 'T2']);
+  });
+});

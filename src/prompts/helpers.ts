@@ -17,6 +17,7 @@ import {
 import {
   readLockfile,
   getInstalledVersion,
+  getInstalledHash,
 } from "../lockfile.js";
 import {
   isAgentInstalled,
@@ -186,6 +187,27 @@ export function getOrphanedItems(
   return orphans;
 }
 
+/**
+ * Un item necesita update si la versión instalada difiere de la del manifest
+ * O si el hash registrado al instalar no coincide con ningún hash del
+ * manifest (sha256 del artefacto o sourceSha256 del árbol, según el dominio
+ * con el que se instaló). Sin hash en lockfile o en manifest se degrada a
+ * solo-versión (comportamiento previo). Esto cubre artefactos reconstruidos
+ * dentro del mismo release: misma versión, otro contenido.
+ */
+function isHashStale(
+  lockfile: ReturnType<typeof readLockfile>,
+  type: UpdateCandidate["type"],
+  item: ManifestItem
+): boolean {
+  const installedHash = getInstalledHash(lockfile, type, item.name);
+  if (!installedHash) return false;
+  const manifestHashes = [item.sha256, item.sourceSha256].filter(
+    (v): v is string => typeof v === "string" && v.length > 0
+  );
+  return manifestHashes.length > 0 && !manifestHashes.includes(installedHash);
+}
+
 export function getUpdateCandidates(
   manifest: Manifest,
   paths: OpenCodePaths
@@ -196,7 +218,7 @@ export function getUpdateCandidates(
   for (const item of manifest.agents) {
     if (!isAgentInstalled(item.name, paths)) continue;
     const installed = getInstalledVersion(lockfile, "agents", item.name);
-    if (installed !== item.version) {
+    if (installed !== item.version || isHashStale(lockfile, "agents", item)) {
       candidates.push({ type: "agents", item, installedVersion: installed });
     }
   }
@@ -204,7 +226,7 @@ export function getUpdateCandidates(
   for (const item of manifest.commands) {
     if (!isCommandInstalled(item.name, paths)) continue;
     const installed = getInstalledVersion(lockfile, "commands", item.name);
-    if (installed !== item.version) {
+    if (installed !== item.version || isHashStale(lockfile, "commands", item)) {
       candidates.push({ type: "commands", item, installedVersion: installed });
     }
   }
@@ -212,7 +234,7 @@ export function getUpdateCandidates(
   for (const item of manifest.skills ?? []) {
     if (!isSkillInstalled(item.name, paths)) continue;
     const installed = getInstalledVersion(lockfile, "skills", item.name);
-    if (installed !== item.version) {
+    if (installed !== item.version || isHashStale(lockfile, "skills", item)) {
       candidates.push({ type: "skills", item, installedVersion: installed });
     }
   }
@@ -220,7 +242,7 @@ export function getUpdateCandidates(
   for (const item of manifest.mcpServers ?? []) {
     if (!isMcpServerInstalled(item.name, paths)) continue;
     const installed = getInstalledVersion(lockfile, "mcpServers", item.name);
-    if (installed !== item.version) {
+    if (installed !== item.version || isHashStale(lockfile, "mcpServers", item)) {
       candidates.push({ type: "mcpServers", item, installedVersion: installed });
     }
   }

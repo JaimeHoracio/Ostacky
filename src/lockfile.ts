@@ -67,6 +67,20 @@ export function getInstalledVersion(
 }
 
 /**
+ * Retorna el hash de contenido registrado al instalar un item, o null si el
+ * lockfile no lo trae (instalaciones legadas). Para mcpServers el valor es el
+ * artifactHash de ese momento (sha256 del bundle o sourceSha256 en fallback
+ * dev — upsertLockfile lo guarda siempre bajo `sha256`).
+ */
+export function getInstalledHash(
+    lockfile: Lockfile | null,
+    type: 'agents' | 'commands' | 'skills' | 'mcpServers',
+    name: string
+): string | null {
+    return lockfile?.[type]?.[name]?.sha256 ?? null;
+}
+
+/**
  * Removes a single entry from the lockfile. If the entry does not exist,
  * this is a no-op. The lockfile is written back to disk.
  */

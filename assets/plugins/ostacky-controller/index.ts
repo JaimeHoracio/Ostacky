@@ -17,6 +17,7 @@
 // (solo tipos, borrado al transpilar) cargan sin dependencias externas.
 import type { Plugin } from "@opencode/plugin"
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, statSync, readdirSync, unlinkSync } from "node:fs"
+import { createHash } from "node:crypto"
 import { join, dirname, basename, resolve, relative, delimiter, sep } from "node:path"
 import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
@@ -235,6 +236,136 @@ export function recoveryHint(state: any, directory?: string, sessionId?: string 
   const { pending } = recoveryPending(state, directory, sessionId)
   if (pending.length === 0) return null
   return `\n\n[RECOVERY: te quedan ${pending.slice(0, 3).join(",")}${pending.length > 3 ? `, +${pending.length - 3} más` : ""} - usa get_handoff / mem_context para retomar]`
+}
+
+/**
+ * controller-bundle-freshness-gate: skew entre el bundle CARGADO en esta
+ * sesión (state.buildSha256, identidad que el controller estampa al cargar)
+ * y el archivo en disco que la config va a cargar en la próxima sesión.
+ * Puro: testeable sin hooks. null = sin señal (nunca bloquea gates).
+ */
+export function bundleSkewHint(state: any, diskSha256: string | null): string | null {
+  if (!state) return null
+  const loaded = typeof state.buildSha256 === "string" && state.buildSha256 ? state.buildSha256 : null
+  // Sin disco legible no hay señal en ninguna rama (sin resolución → sin hint).
+  if (!loaded && !diskSha256) return null
+  if (!loaded) {
+    return `\n\n[PLUGIN HINT: bundle del controller anterior al fingerprint (sin buildSha256 en el state) — esta sesión corre código viejo que puede diferir del disco: reinstalá Ostacky y reiniciá la sesión.]`
+  }
+  if (diskSha256 && diskSha256 !== loaded) {
+    return `\n\n[PLUGIN HINT: skew de bundle — el controller en memoria difiere del archivo en disco (buildSha256 distinto): reinstalá Ostacky y reiniciá la sesión para cargar el código nuevo.]`
+  }
+  return null
+}
+
+/**
+ * Path del bundle del controller a comparar, con prioridad local: comando en
+ * el opencode.json del proyecto (copia local del instalador) → config global
+ * (instalación --scope global) → convención local. Mismo orden de candidatos
+ * que getStatePath. Nunca hardcodea la ruta local: compara contra el archivo
+ * que la config efectivamente va a cargar.
+ */
+export function resolveControllerBundlePath(directory: string): string {
+  const candidates = [join(directory, "opencode.json"), join(directory, "opencode.jsonc")]
+  try {
+    const globalDir = resolveGlobalConfigDir()
+    candidates.push(join(globalDir, "opencode.json"), join(globalDir, "opencode.jsonc"))
+  } catch {}
+  for (const cand of candidates) {
+    try {
+      const raw = readFileSync(cand, "utf-8")
+      const json = JSON.parse(raw.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, ""))
+      const command = (json as any)?.mcp?.["ostacky-controller"]?.command ?? (json as any)?.mcp?.servers?.["ostacky-controller"]?.command
+      if (Array.isArray(command)) {
+        // El instalador escribe command=[node, <path al bundle>]: el script es el último .js.
+        const entry = [...command].reverse().find((a: unknown) => typeof a === "string" && a.endsWith(".js"))
+        if (typeof entry === "string" && entry) return entry.startsWith("/") || /^[A-Za-z]:/.test(entry) ? entry : join(dirname(cand), entry)
+      }
+    } catch {}
+  }
+  return join(directory, ".opencode", "mcp", "ostacky-controller", "index.js")
+}
+
+const bundleShaCache = new Map<string, { mtimeMs: number; sha: string }>()
+/** sha256 del bundle en disco; re-hash solo si cambió el mtime (cache por path). null si no se puede leer. */
+export function controllerBundleSha256(bundlePath: string): string | null {
+  try {
+    const { mtimeMs } = statSync(bundlePath)
+    const cached = bundleShaCache.get(bundlePath)
+    if (cached && cached.mtimeMs === mtimeMs) return cached.sha
+    const sha = createHash("sha256").update(readFileSync(bundlePath)).digest("hex")
+    bundleShaCache.set(bundlePath, { mtimeMs, sha })
+    return sha
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Extrae el fingerprint del proceso CARGADO desde el resultado de una tool
+ * (ping/get_state). Evidencia viva: el getState del controller estampa
+ * buildSha256 en memoria, así que el resultado refleja el código que
+ * realmente responde — a diferencia de cualquier archivo de state, que
+ * puede ser de un proceso predecesor. null = sin hash en el resultado.
+ */
+export function fingerprintFromToolResult(result: unknown): string | null {
+  try {
+    const texts: string[] = []
+    const collect = (v: unknown, depth: number): void => {
+      if (typeof v === "string") texts.push(v)
+      else if (v && typeof v === "object" && depth > 0) {
+        for (const child of Object.values(v as Record<string, unknown>)) collect(child, depth - 1)
+      }
+    }
+    collect(result, 3)
+    if (result && typeof result === "object") texts.push(JSON.stringify(result))
+    for (const text of texts) {
+      const m = text.match(/"buildSha256"\s*:\s*"([0-9a-f]{64})"/)
+      if (m) return m[1]
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Candidatos objeto de un resultado: el payload directo, los parseados desde
+ * strings envueltas ({output|text|result:"<json>"}, content[].text vía walk)
+ * y el string JSON directo. El orden NO importa: isAuthoritative pregunta
+ * "¿alguno tiene forma exitosa?" — devolver el objeto externo primero
+ * (bug ronda 4) ocultaba el payload envuelto.
+ */
+function candidateResultObjects(result: unknown): any[] {
+  const out: any[] = []
+  const pushParsed = (s: string): void => {
+    try { const p = JSON.parse(s); if (p && typeof p === "object") out.push(p) } catch {}
+  }
+  const walk = (v: unknown, depth: number): void => {
+    if (typeof v === "string") pushParsed(v)
+    else if (v && typeof v === "object" && depth > 0) {
+      if (!Array.isArray(v)) out.push(v)
+      for (const child of Object.values(v as Record<string, unknown>)) walk(child, depth - 1)
+    }
+  }
+  try { walk(result, 3) } catch {}
+  return out
+}
+
+/**
+ * ¿El resultado tiene forma de ping/get_state EXITOSO? Solo con esta forma la
+ * ausencia de buildSha256 es evidencia (bundle viejo): un error/blocked sin
+ * el campo no dice nada del proceso. ping: pong===true. get_state: state
+ * string + revision numérica (el payload de error del controller no los trae
+ * en la raíz con esos tipos… verificado contra el handler: el error va como
+ * {error, suggestion}).
+ */
+export function isAuthoritativeFingerprintResult(result: unknown): boolean {
+  for (const obj of candidateResultObjects(result)) {
+    if (obj.pong === true) return true
+    if (typeof obj.state === "string" && typeof obj.revision === "number") return true
+  }
+  return false
 }
 
 /** Payload del fallback de compaction, con los pendientes reales del state. */
@@ -995,6 +1126,10 @@ export default {
     const engramSearchByRequest = new Map<string, boolean>()
     // Engram caído (D4 capa 3): timestamp del último fallo; vence con OSTACKY_ENGRAM_DEGRADED_TTL_MIN.
     const engramDownBySession = new Map<string, number>()
+    // controller-bundle-freshness-gate: hint de skew una sola vez por sesión.
+    const bundleSkewWarned = new Set<string>()
+    // Fingerprint vivo capturado por sesión ("": el proceso cargado no lo expone = bundle viejo).
+    const loadedFingerprintBySession = new Map<string, string>()
     const discoveryAudit = (sid: string, decision: string, reasoning: string): void => {
       try {
         const st = readState(directory, sid)
@@ -1109,6 +1244,26 @@ export default {
         try {
           const hint = recoveryHint(state, directory, sessionId)
           if (hint) event.prompt.text = (event.prompt.text ?? "") + hint
+        } catch {}
+      }
+      // controller-bundle-freshness-gate: aviso de skew sesión vs disco, una vez por sesión.
+      // Re-hash gateado por mtime (controllerBundleSha256); el plugin nunca escribe buildSha256.
+      // Fuente del fingerprint CARGADO, en orden de confianza: 1) captura viva de
+      // execute.after (ping/get_state del proceso real de esta sesión); 2) state del slot
+      // ya bindeado (escrito por ese mismo proceso). Sin ninguna de las dos —primer prompt,
+      // slot sin bindear, aún sin tool calls del controller— no hay canal confiable: el
+      // archivo legado NO sirve (bindCallerSlot lo migra/renombra; lo escribe un predecesor).
+      // Degrada sin hint hasta la primera captura.
+      const capturedFp = loadedFingerprintBySession.get(sessionId)
+      const skewState = capturedFp !== undefined ? { buildSha256: capturedFp || undefined } : (readState(directory, sessionId) ?? state)
+      if (!trivial && skewState && !bundleSkewWarned.has(sessionId)) {
+        try {
+          const diskSha = controllerBundleSha256(resolveControllerBundlePath(directory))
+          const hint = bundleSkewHint(skewState, diskSha)
+          if (hint) {
+            event.prompt.text = (event.prompt.text ?? "") + hint
+            bundleSkewWarned.add(sessionId)
+          }
         } catch {}
       }
     })
@@ -1609,6 +1764,21 @@ export default {
           engramDownBySession.set(sessionId, Date.now())
           discoveryAudit(sessionId, "engram_degraded", `sin memoria: ${tool} status=${String(event.status)}`)
         }
+      }
+      // controller-bundle-freshness-gate (F3): capturar la identidad VIVA del proceso cargado
+      // desde resultados ping/get_state de esta sesión. Guardas (blind review ronda 3):
+      // solo status completed, solo tools ping/get_state/execute, y la ausencia "" solo con
+      // forma autoritativa (ping/get_state exitoso) — un error/blocked sin el campo no
+      // infiere nada. Un hash posterior siempre corrige un "" previo.
+      if (event.status === "completed" && !loadedFingerprintBySession.get(sessionId) && (tool.includes("ping") || tool.includes("get_state") || tool === "execute")) {
+        try {
+          const fp = fingerprintFromToolResult(event.result)
+          if (fp) {
+            loadedFingerprintBySession.set(sessionId, fp)
+          } else if (isAuthoritativeFingerprintResult(event.result)) {
+            loadedFingerprintBySession.set(sessionId, "")
+          }
+        } catch {}
       }
       // Secuencia de discovery por request (auditoría de orden: engram → codegraph → glob/grep → read).
       const seqKind = tool.includes("mem_") ? "engram"

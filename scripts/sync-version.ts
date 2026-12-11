@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -79,6 +79,55 @@ export function syncVersion(projectRoot: string, checkOnly = false): boolean {
     }
   } catch (e) {
     if (checkOnly && e instanceof Error && e.message.startsWith("Versión desactualizada")) throw e;
+  }
+
+  // Sincronizar versión del controller: literales del McpServer y del log de
+  // arranque, y el package.json del árbol dev (quedó en 0.9.6 sin que nada
+  // lo verificara). Mismo patrón checkOnly/tolerancia que el agente.
+  try {
+    let controllerStale = false;
+    const controllerPkgPath = join(projectRoot, "assets", "mcp", "ostacky-controller", "package.json");
+    if (existsSync(controllerPkgPath)) {
+      const controllerPkg = JSON.parse(readFileSync(controllerPkgPath, "utf-8")) as { version?: unknown };
+      if (controllerPkg.version !== version) {
+        controllerStale = true;
+        if (!checkOnly) {
+          controllerPkg.version = version;
+          writeFileSync(controllerPkgPath, JSON.stringify(controllerPkg, null, 2) + "\n", "utf-8");
+        }
+      }
+    }
+    const controllerIndexPath = join(projectRoot, "assets", "mcp", "ostacky-controller", "index.js");
+    if (existsSync(controllerIndexPath)) {
+      const originalIndex = readFileSync(controllerIndexPath, "utf-8");
+      // Falla ruidosa si el formato cambió: un replace sin match dejaría el
+      // literal stale con --check en verde (pattern-miss ≠ ya-sincronizado).
+      if (!/new McpServer\(\{\s*name:\s*'ostacky-controller',\s*version:\s*'[^']+'/.test(originalIndex)) {
+        throw new Error("Versión desactualizada en assets/mcp/ostacky-controller/index.js: patrón McpServer no encontrado (el formato cambió; actualizar scripts/sync-version.ts)");
+      }
+      if (!/Starting ostacky-controller MCP v[^']*\.\.\./.test(originalIndex)) {
+        throw new Error("Versión desactualizada en assets/mcp/ostacky-controller/index.js: patrón de log de arranque no encontrado (el formato cambió; actualizar scripts/sync-version.ts)");
+      }
+      let indexContent = originalIndex.replace(
+        /new McpServer\(\{\s*name:\s*'ostacky-controller',\s*version:\s*'[^']+'/,
+        (m) => m.replace(/'[^']*'$/, `'${version}'`)
+      );
+      indexContent = indexContent.replace(
+        /Starting ostacky-controller MCP v[^']*\.\.\./g,
+        `Starting ostacky-controller MCP v${version}...`
+      );
+      if (indexContent !== originalIndex) {
+        controllerStale = true;
+        if (!checkOnly) writeFileSync(controllerIndexPath, indexContent, "utf-8");
+      }
+    }
+    if (controllerStale) {
+      if (checkOnly) throw new Error(`Versión desactualizada en assets/mcp/ostacky-controller (esperado ${version})`);
+      changed = true;
+    }
+  } catch (e) {
+    // Stale en checkOnly y pattern-miss (siempre) propagan: nunca verde silencioso.
+    if (e instanceof Error && e.message.startsWith("Versión desactualizada")) throw e;
   }
 
   return changed;

@@ -40,6 +40,37 @@ describe("sync-version", () => {
       skills: [{ version: "1.2.3" }],
     });
   });
+
+  it("syncs controller literals and dev package.json version", () => {
+    writeFileSync(join(TEST_DIR, "package.json"), JSON.stringify({ version: "1.2.3" }));
+    writeFileSync(join(TEST_DIR, "manifest.json"), JSON.stringify({ version: "1.2.3", tag: "v1.2.3", agents: [], commands: [], mcpServers: [], skills: [] }));
+    const ctrlDir = join(TEST_DIR, "assets", "mcp", "ostacky-controller");
+    mkdirSync(ctrlDir, { recursive: true });
+    writeFileSync(join(ctrlDir, "package.json"), JSON.stringify({ name: "ostacky-controller", version: "0.0.1", private: true, type: "module" }));
+    writeFileSync(
+      join(ctrlDir, "index.js"),
+      "const server = new McpServer({\n    name: 'ostacky-controller',\n    version: '0.0.1',\n});\nlog('Starting ostacky-controller MCP v0.0.1...');\n",
+    );
+
+    expect(() => syncVersion(TEST_DIR, true)).toThrow();
+
+    syncVersion(TEST_DIR);
+    expect(JSON.parse(readFileSync(join(ctrlDir, "package.json"), "utf-8")).version).toBe("1.2.3");
+    const indexContent = readFileSync(join(ctrlDir, "index.js"), "utf-8");
+    expect(indexContent).toContain("version: '1.2.3'");
+    expect(indexContent).toContain("Starting ostacky-controller MCP v1.2.3...");
+    expect(() => syncVersion(TEST_DIR, true)).not.toThrow();
+  });
+
+  it("throws loudly when controller literal format drifts (pattern-miss is not synced)", () => {
+    writeFileSync(join(TEST_DIR, "package.json"), JSON.stringify({ version: "1.2.3" }));
+    writeFileSync(join(TEST_DIR, "manifest.json"), JSON.stringify({ version: "1.2.3", tag: "v1.2.3", agents: [], commands: [], mcpServers: [], skills: [] }));
+    const ctrlDir = join(TEST_DIR, "assets", "mcp", "ostacky-controller");
+    mkdirSync(ctrlDir, { recursive: true });
+    writeFileSync(join(ctrlDir, "index.js"), "// formato nuevo sin los literales conocidos\n");
+    expect(() => syncVersion(TEST_DIR)).toThrow("patrón");
+    expect(() => syncVersion(TEST_DIR, true)).toThrow("patrón");
+  });
 });
 
 describe("check-skill-sync", () => {

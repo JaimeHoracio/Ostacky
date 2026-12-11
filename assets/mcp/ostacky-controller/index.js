@@ -46,6 +46,32 @@ import {
     normalizeTestCommand,
     isMaskedExitCommand,
 } from './controller-core.js';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+// controller-bundle-freshness-gate: identidad del código CARGADO (sha256 del
+// propio archivo, calculada una sola vez en memoria). Si el bundle en disco se
+// reinstala después, este proceso conserva su hash viejo — exactamente lo que
+// el plugin compara para detectar skew de sesión. Null si no se puede leer.
+const BUILD_SHA256 = (() => {
+    try {
+        return createHash('sha256').update(readFileSync(fileURLToPath(import.meta.url))).digest('hex');
+    } catch {
+        return null;
+    }
+})();
+
+/**
+ * controller-bundle-freshness-gate: fail-fast de declaraciones. Devuelve los
+ * IDs registrados sin check declarado (mismos IDs que #evaluateCloseout
+ * marcaría `sin verificación declarada` al cerrar). Level 0 exento, igual que
+ * la puerta de cierre. Solo lectura: nunca bloquea el registro.
+ */
+function undeclaredCheckTasks(level, taskIds, checks) {
+    if (!level || level === '0') return [];
+    const map = checks && typeof checks === 'object' ? checks : {};
+    return (Array.isArray(taskIds) ? taskIds : []).filter((id) => !map[id]);
+}
 
 // --- approved-but-blocked recovery (sin timers) ---
 // El PENDING que espera confirmación del usuario puede esperar indefinidamente (por diseño):
@@ -809,6 +835,12 @@ class OstackyController {
         try {
             if (this.#auditBuffer.length > 0) await this.#flushAudit(false);
         } catch {}
+        // controller-bundle-freshness-gate: estampar la identidad del código
+        // cargado para que el plugin detecte skew sesión vs disco. Si el campo
+        // ya coincide, el diff de abajo no escribe (sin rotación de backups).
+        if (BUILD_SHA256 && this.#state.buildSha256 !== BUILD_SHA256) {
+            this.#state.buildSha256 = BUILD_SHA256;
+        }
         if (this.#diffableState() === this.#loadedSnapshot) return false;
         await this.#persist();
         this.#loadedSnapshot = this.#diffableState();
@@ -832,6 +864,11 @@ class OstackyController {
 
     get statePathValue() {
         return this.#statePath;
+    }
+
+    /** Fingerprint del bundle cargado (ver BUILD_SHA256). Lo expone ping. */
+    get buildSha256() {
+        return BUILD_SHA256;
     }
 
     /** Resumen de la request (para listar candidatas al usuario en el índice de sesiones). */
@@ -1063,6 +1100,7 @@ class OstackyController {
         if (this.#loaded) return;
         if (!this.#statePath) {
             this.#state = structuredClone(DEFAULT_STATE);
+            if (BUILD_SHA256) this.#state.buildSha256 = BUILD_SHA256;
             this.#loaded = true;
             return;
         }
@@ -1074,6 +1112,9 @@ class OstackyController {
             const validationError = this.#validateState(parsed);
             if (validationError) throw new Error(`State validation failed: ${validationError}`);
             this.#state = { ...structuredClone(DEFAULT_STATE), ...parsed };
+            // controller-bundle-freshness-gate: identidad del código cargado;
+            // sobreescribe cualquier valor persistido por un proceso anterior.
+            if (BUILD_SHA256) this.#state.buildSha256 = BUILD_SHA256;
             let migrated = false;
             if ((parsed.schemaVersion ?? 0) < 1) {
                 if (typeof this.#state.snapshots?.codegraph === 'string') {
@@ -1228,6 +1269,7 @@ class OstackyController {
 
     async #persistInner() {
         if (!this.#statePath) return;
+        if (BUILD_SHA256) this.#state.buildSha256 = BUILD_SHA256;
 
         const dir = dirname(this.#statePath);
         try {
@@ -2202,6 +2244,9 @@ class OstackyController {
             taskVerifs,
             this.#state.level
         );
+        // controller-bundle-freshness-gate: fail-fast — declarar acá lo que la
+        // puerta de cierre recién revelaría como `sin verificación declarada`.
+        const _undeclaredRecord = undeclaredCheckTasks(this.#state.level, closeoutRun.taskIds, closeoutRun.checks);
         // 8.1/8.2: lastProposal for execution — reasoning con plan
         let execShown = false;
         let execFiles = [];
@@ -2255,6 +2300,10 @@ class OstackyController {
             await this.#audit('WARN', 'check_declaration_dropped', `checks descartados fuera del run vigente: ${_checkDroppedRecord.join(',')}`);
             await this.#flushAudit(true);
         }
+        if (_undeclaredRecord.length) {
+            await this.#audit('WARN', 'undeclared_checks', `tareas sin verificación declarada al registrar: ${_undeclaredRecord.join(',')}`);
+            await this.#flushAudit(true);
+        }
         // fix-execution-analysis-validation: degraded/early-exit defaulted snapshot → WARN
         if (_snapshotDefaulted) {
             const auditId = `aud-${Date.now()}-${this.#state.auditSeq}`;
@@ -2269,6 +2318,7 @@ class OstackyController {
                 state: this.#state.state,
                 revision: this.#state.revision,
                 executionDecisionId: this.#state.executionDecisionId,
+                undeclaredTasks: _undeclaredRecord,
                 warning: 'snapshot missing recommendation/reasons, defaulted to INLINE',
                 auditId: lastAudit?.id || auditId,
             };
@@ -2317,6 +2367,7 @@ class OstackyController {
                 state: this.#state.state,
                 revision: this.#state.revision,
                 executionDecisionId: this.#state.executionDecisionId,
+                undeclaredTasks: _undeclaredRecord,
                 warning: 'execution analysis without execution-mode-evaluation',
                 auditId: lastAudit?.id || auditId,
             };
@@ -2339,6 +2390,7 @@ class OstackyController {
                     state: this.#state.state,
                     revision: this.#state.revision,
                     executionDecisionId: this.#state.executionDecisionId,
+                    undeclaredTasks: _undeclaredRecord,
                     executionMode: defaultMode,
                     autoConfirmed: true,
                 };
@@ -2348,6 +2400,7 @@ class OstackyController {
             state: this.#state.state,
             revision: this.#state.revision,
             executionDecisionId: this.#state.executionDecisionId,
+            undeclaredTasks: _undeclaredRecord,
         };
     }
 
@@ -2840,6 +2893,10 @@ class OstackyController {
             if (_droppedMd.length) {
                 await this.#audit('WARN', 'check_declaration_dropped', `checks descartados fuera del run vigente: ${_droppedMd.join(',')}`);
             }
+            const _undeclaredMd = undeclaredCheckTasks(this.#state.level, tasksMdIds, _mergedMd);
+            if (_undeclaredMd.length) {
+                await this.#audit('WARN', 'undeclared_checks', `tareas sin verificación declarada al registrar: ${_undeclaredMd.join(',')}`);
+            }
             this.#state.taskVerifications = Object.keys(_mergedMd).length ? _mergedMd : null;
             if (!this.#state.taskVerificationResults) this.#state.taskVerificationResults = {};
             this.#state.closeoutRun = buildCloseoutRun(
@@ -2861,6 +2918,7 @@ class OstackyController {
                 expectedTasks: this.#state.expectedTasks,
                 expectedTaskCount: this.#state.expectedTaskCount,
                 taskVerifications: this.#state.taskVerifications,
+                undeclaredTasks: _undeclaredMd,
                 source: 'tasks.md',
             };
         }
@@ -2898,6 +2956,10 @@ class OstackyController {
         } else {
             return { error: 'taskIds (array) or taskCount (number) required' };
         }
+        const _undeclaredFinal = undeclaredCheckTasks(this.#state.level, this.#state.expectedTasks || [], this.#state.taskVerifications);
+        if (_undeclaredFinal.length) {
+            await this.#audit('WARN', 'undeclared_checks', `tareas sin verificación declarada al registrar: ${_undeclaredFinal.join(',')}`);
+        }
         await this.#persist();
         await this.#audit(
             'EXECUTING',
@@ -2909,6 +2971,7 @@ class OstackyController {
             expectedTasks: this.#state.expectedTasks,
             expectedTaskCount: this.#state.expectedTaskCount,
             taskVerifications: this.#state.taskVerifications,
+            undeclaredTasks: _undeclaredFinal,
         };
     }
 
@@ -3399,6 +3462,7 @@ class OstackyController {
 
     async getState() {
         this.#load();
+        if (BUILD_SHA256) this.#state.buildSha256 = BUILD_SHA256;
         // callerSessionId es de la llamada actual (no del estado persistido):
         // permite verificar de un vistazo qué sesión está operando.
         return { ...structuredClone(this.#state), callerSessionId: this.#callerSessionId };
@@ -4285,7 +4349,7 @@ function safeHandler(fn, options = {}) {
 
 const server = new McpServer({
     name: 'ostacky-controller',
-    version: '0.11.4',
+    version: '0.11.5',
 });
 
 server.registerTool(
@@ -4675,6 +4739,7 @@ server.registerTool(
             const metrics = await controller.getMetrics().catch(() => ({}));
             return {
                 pong: true,
+                buildSha256: BUILD_SHA256,
                 degraded: controller.degraded,
                 state: {
                     state: state.state,
@@ -4920,7 +4985,7 @@ function setupGracefulShutdown(ctrl) {
 }
 
 async function main() {
-    log('Starting ostacky-controller MCP v0.11.4...');
+    log('Starting ostacky-controller MCP v0.11.5...');
     log('State path:', { path: statePath });
     // Clean up stale tmp/lock files from previous runs
     cleanupTmpFiles(statePath);

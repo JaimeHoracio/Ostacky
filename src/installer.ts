@@ -102,7 +102,7 @@ function validateMcpModule(nodeExecutable: string, serverPath: string, cwd: stri
  * Per-MCP probe options.
  *
  * Different MCP servers expose different tool surfaces, so the probe must be
- * tailored per server. The default (`{ requiredTools: ['ping', 'start_request'], exerciseWrite: true }`)
+ * tailored per server. The default (`{ requiredTools: ['ping', 'start_request', 'record_review', 'complete_task', 'implementation_complete'], exerciseWrite: true }`)
  * matches the ostacky-controller contract. Other MCPs should pass narrower
  * requirements (e.g. `{ requiredTools: [], exerciseWrite: false }`) for
  * handshake-only validation — we verify that the MCP completes the JSON-RPC
@@ -110,7 +110,7 @@ function validateMcpModule(nodeExecutable: string, serverPath: string, cwd: stri
  * errors) without hardcoding its tool names.
  */
 export interface McpProbeOptions {
-    /** Tool names that must be present in `tools/list`. Default: `['ping', 'start_request']`. */
+    /** Tool names that must be present in `tools/list`. Default: `['ping', 'start_request', 'record_review', 'complete_task', 'implementation_complete']`. */
     requiredTools?: string[];
     /**
      * If true, after `tools/list` succeeds the probe also calls `start_request`
@@ -122,9 +122,18 @@ export interface McpProbeOptions {
 }
 
 const DEFAULT_PROBE_OPTIONS: Required<McpProbeOptions> = {
-    requiredTools: ['ping', 'start_request'],
+    requiredTools: ['ping', 'start_request', 'record_review', 'complete_task', 'implementation_complete'],
     exerciseWrite: true,
 };
+
+/**
+ * Herramientas mínimas del contrato ostacky-controller que el probe exige en
+ * `tools/list` (controller-bundle-freshness-gate). Solo presencia: sin ejercer
+ * writes nuevos. Un bundle viejo/truncado (p.ej. sin `record_review`) muere
+ * en instalación, no en la primera sesión que lo ejecuta. El default
+ * genérico lleva la misma lista (su contrato documentado ya era el del controller); otros MCPs pasan `[]` explícito.
+ */
+const CONTROLLER_PROBE_TOOLS = ['ping', 'start_request', 'record_review', 'complete_task', 'implementation_complete'];
 
 /** Starts an MCP server and verifies initialize, tools/list, and (optionally) a state-writing tool call. */
 export async function probeMcpServer(
@@ -244,7 +253,7 @@ export async function probeMcpServer(
                 params: {
                     protocolVersion: '2025-03-26',
                     capabilities: {},
-                    clientInfo: { name: 'ostacky-installer', version: '0.11.4' },
+                    clientInfo: { name: 'ostacky-installer', version: '0.11.5' },
                 },
             });
         });
@@ -584,7 +593,7 @@ export async function installMcpServer(item: ManifestItem, manifest: Manifest, p
         // errors). See McpProbeOptions for details.
         const isController = item.name === 'ostacky-controller';
         const probeOptions: McpProbeOptions = isController
-            ? { requiredTools: ['ping', 'start_request'], exerciseWrite: true }
+            ? { requiredTools: CONTROLLER_PROBE_TOOLS, exerciseWrite: true }
             : { requiredTools: [], exerciseWrite: false };
         await probeMcpServer(
             nodeExecutable,
@@ -763,7 +772,7 @@ export function uninstallAll(paths: OpenCodePaths): void {
             } catch {}
         }
     }
-    // Package dir (formato V2 desde v0.11.4): requiere rm recursivo, no unlink
+    // Package dir (formato V2 desde v0.11.5): requiere rm recursivo, no unlink
     const packageDir = join(paths.plugins, 'ostacky-controller');
     if (existsSync(packageDir)) {
         try {
