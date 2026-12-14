@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bundleSkewHint, controllerBundleSha256, fingerprintFromToolResult, isAuthoritativeFingerprintResult, resolveControllerBundlePath } from '../assets/plugins/ostacky-controller/index.ts';
+import { bundleSkewHint, controllerBundleSha256, fingerprintFromToolResult, isAuthoritativeFingerprintResult, resolveControllerBundlePath, skewEvidenceState } from '../assets/plugins/ostacky-controller/index.ts';
 import { loadController } from './helpers/load-controller.js';
 
 /**
@@ -75,6 +75,29 @@ describe('bundleSkewHint (pura)', () => {
     it('sin state → sin hint', () => {
         expect(bundleSkewHint(null, 'bbb')).toBeNull();
         expect(bundleSkewHint(undefined, 'bbb')).toBeNull();
+    });
+});
+
+describe('skewEvidenceState (evidencia del prompt: sin señal != bundle viejo)', () => {
+    it('sin captura y slot sin estampar → null: primer prompt sin hint aunque haya disco', () => {
+        expect(skewEvidenceState(undefined, {})).toBeNull();
+        expect(skewEvidenceState(undefined, { buildSha256: null })).toBeNull();
+        expect(skewEvidenceState(undefined, null)).toBeNull();
+        expect(bundleSkewHint(skewEvidenceState(undefined, {}), 'bbb')).toBeNull();
+    });
+    it('sin captura pero slot estampado → usa el fingerprint del slot', () => {
+        expect(skewEvidenceState(undefined, { buildSha256: 'aaa' })).toEqual({ buildSha256: 'aaa' });
+        expect(bundleSkewHint(skewEvidenceState(undefined, { buildSha256: 'aaa' }), 'aaa')).toBeNull();
+        expect(bundleSkewHint(skewEvidenceState(undefined, { buildSha256: 'aaa' }), 'bbb')).not.toBeNull();
+    });
+    it('captura autoritativa "" (bundle anterior al fingerprint) → sigue avisando', () => {
+        const ev = skewEvidenceState('', { buildSha256: 'aaa' });
+        expect(ev?.buildSha256).toBeUndefined();
+        expect(bundleSkewHint(ev, 'bbb')).not.toBeNull();
+    });
+    it('captura viva con hash manda sobre el slot', () => {
+        expect(skewEvidenceState('ccc', { buildSha256: 'aaa' })).toEqual({ buildSha256: 'ccc' });
+        expect(bundleSkewHint(skewEvidenceState('ccc', {}), 'ccc')).toBeNull();
     });
 });
 

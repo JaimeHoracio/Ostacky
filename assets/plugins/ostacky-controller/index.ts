@@ -259,6 +259,23 @@ export function bundleSkewHint(state: any, diskSha256: string | null): string | 
 }
 
 /**
+ * Evidencia del fingerprint CARGADO para el prompt hook, separando dos cosas
+ * que bundleSkewHint no puede distinguir desde el state solo:
+ * - captura viva "" (ping/get_state autoritativo SIN hash): evidencia de
+ *   ausencia — el bundle cargado es anterior al fingerprint y SÍ debe avisar.
+ * - sin captura todavía y slot sin estampar (primer prompt, slot reciclado de
+ *   un run previo al fingerprint): sin canal confiable → null (sin hint hasta
+ *   la primera captura; el aviso no se consume, bundleSkewWarned no se marca).
+ * Con captura presente manda ella; sin captura, solo sirve un slot que lleva
+ * buildSha256 estampado por el proceso que lo escribió.
+ */
+export function skewEvidenceState(capturedFp: string | undefined, slotState: any): any | null {
+  if (capturedFp !== undefined) return { buildSha256: capturedFp || undefined }
+  const loaded = typeof slotState?.buildSha256 === "string" && slotState.buildSha256 ? slotState.buildSha256 : null
+  return loaded ? { buildSha256: loaded } : null
+}
+
+/**
  * Path del bundle del controller a comparar, con prioridad local: comando en
  * el opencode.json del proyecto (copia local del instalador) → config global
  * (instalación --scope global) → convención local. Mismo orden de candidatos
@@ -1255,7 +1272,7 @@ export default {
       // archivo legado NO sirve (bindCallerSlot lo migra/renombra; lo escribe un predecesor).
       // Degrada sin hint hasta la primera captura.
       const capturedFp = loadedFingerprintBySession.get(sessionId)
-      const skewState = capturedFp !== undefined ? { buildSha256: capturedFp || undefined } : (readState(directory, sessionId) ?? state)
+      const skewState = skewEvidenceState(capturedFp, readState(directory, sessionId) ?? state)
       if (!trivial && skewState && !bundleSkewWarned.has(sessionId)) {
         try {
           const diskSha = controllerBundleSha256(resolveControllerBundlePath(directory))
