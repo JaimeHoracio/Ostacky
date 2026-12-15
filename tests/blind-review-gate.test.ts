@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadController } from "./helpers/load-controller.js";
@@ -85,7 +85,7 @@ async function completeT1(c: any) {
     return res;
 }
 
-const PASS = { verdict: "pass", findings: [] };
+const PASS = { verdict: "pass", findings: [], checklist: ["T1: src/a.ts contiene foo"] };
 
 describe("blind-review-gate: registro de evidencia", () => {
     it("recordReview persiste evidencia válida con findings low", async () => {
@@ -94,11 +94,13 @@ describe("blind-review-gate: registro de evidencia", () => {
         const res: any = await c.recordReview({
             verdict: "pass",
             findings: [{ severity: "low", codeRef: "src/a.ts:1", detail: "mejora menor" }],
+            checklist: ["T1: src/a.ts contiene foo"],
         });
         expect(res.error).toBeUndefined();
         expect(res.ok).toBe(true);
         const raw = rawState(sp);
         expect(raw.reviewEvidence.verdict).toBe("pass");
+        expect(raw.reviewEvidence.checklist).toEqual(["T1: src/a.ts contiene foo"]);
         expect(raw.reviewEvidence.findings).toHaveLength(1);
         expect(typeof raw.reviewEvidence.ts).toBe("number");
     });
@@ -162,6 +164,108 @@ describe("blind-review-gate: registro de evidencia", () => {
         expect(res.error).toBeUndefined();
         const close: any = await c.implementationComplete({});
         expect(close.outcome).toBe("incomplete");
+    });
+
+    it("H4: la evidencia previa queda en reviewHistory tras registrar el pass", async () => {
+        const { c, sp } = await boot();
+        await completeT1(c);
+        const first: any = await c.recordReview({
+            verdict: "findings",
+            findings: [{ severity: "low", codeRef: "src/a.ts:1", detail: "mejora menor" }],
+        });
+        expect(first.error).toBeUndefined();
+        const second: any = await c.recordReview(PASS);
+        expect(second.error).toBeUndefined();
+        const raw = rawState(sp);
+        expect(raw.reviewEvidence.verdict).toBe("pass");
+        expect(Array.isArray(raw.reviewHistory)).toBe(true);
+        expect(raw.reviewHistory).toHaveLength(1);
+        expect(raw.reviewHistory[0].verdict).toBe("findings");
+        expect(raw.reviewHistory[0].findings[0].detail).toBe("mejora menor");
+        const close: any = await c.implementationComplete({});
+        expect(close.outcome).toBe("checks_passed");
+    });
+
+    it("H3: pass con tasks pendientes se rechaza sin persistir; tras completar, pasa", async () => {
+        const { c, sp } = await boot();
+        const early: any = await c.recordReview(PASS);
+        expect(early.error).toContain("pendientes");
+        expect(early.pending).toEqual(["T1"]);
+        expect(rawState(sp).reviewEvidence ?? null).toBeNull();
+        await completeT1(c);
+        const ok: any = await c.recordReview(PASS);
+        expect(ok.error).toBeUndefined();
+    });
+
+    it("H1: pass requerido sin checklist (o vacía) se rechaza sin persistir", async () => {
+        const { c, sp } = await boot();
+        await completeT1(c);
+        const sinChecklist: any = await c.recordReview({ verdict: "pass", findings: [] });
+        expect(sinChecklist.error).toContain("checklist");
+        const vacia: any = await c.recordReview({ verdict: "pass", findings: [], checklist: [] });
+        expect(vacia.error).toContain("checklist");
+        const invalida: any = await c.recordReview({ verdict: "pass", findings: [], checklist: [123] });
+        expect(invalida.error).toContain("checklist");
+        expect(rawState(sp).reviewEvidence ?? null).toBeNull();
+        const ok: any = await c.recordReview(PASS);
+        expect(ok.error).toBeUndefined();
+        expect(ok.checklist).toBe(1);
+    });
+
+    it("H1: findings sin checklist se acepta; pass voluntario sin API no exige checklist", async () => {
+        const a = await boot();
+        await completeT1(a.c);
+        const f: any = await a.c.recordReview({
+            verdict: "findings",
+            findings: [{ severity: "low", codeRef: "src/a.ts:1", detail: "menor" }],
+        });
+        expect(f.error).toBeUndefined();
+        const b = await boot({ level: "0+1", hasAPI: false });
+        await completeT1(b.c);
+        const p: any = await b.c.recordReview({ verdict: "pass", findings: [] });
+        expect(p.error).toBeUndefined();
+    });
+
+    it("H2: el snapshot persiste los fingerprints trackeados al registrar", async () => {
+        const { c, sp } = await boot();
+        await completeT1(c);
+        const res: any = await c.recordReview(PASS);
+        expect(res.error).toBeUndefined();
+        const raw = rawState(sp);
+        expect(typeof raw.reviewEvidence.fileFingerprints["src/a.ts"]).toBe("string");
+    });
+
+    it("H2: fix posterior sin avanzar lastMutationTs (re-fingerprinteado) no cierra por el snapshot", async () => {
+        const { c, sp } = await boot();
+        await completeT1(c);
+        const res: any = await c.recordReview(PASS);
+        expect(res.error).toBeUndefined();
+        writeFileSync(join(tmp, "src", "a.ts"), "foo-pero-distinto-y-mas-largo", "utf-8");
+        const st = statSync(join(tmp, "src", "a.ts"));
+        const fp = `${st.mtimeMs}-${st.size}`;
+        const raw = rawState(sp);
+        raw.fileFingerprints["src/a.ts"] = fp;
+        raw.tasks.T1.fileHash = fp;
+        writeFileSync(sp, JSON.stringify(raw), "utf-8");
+        c.reloadFresh();
+        const close: any = await c.implementationComplete({});
+        expect(close.outcome).toBe("incomplete");
+        expect((close.failures ?? []).join(" ")).toContain("cambió tras el review");
+        const vi: any = await c.verifyIntegrity();
+        expect((vi.verificationFailed ?? []).join(" ")).toContain("cambió tras el review");
+    });
+
+    it("H2: evidencia legacy sin snapshot conserva la regla temporal y cierra", async () => {
+        const { c, sp } = await boot();
+        await completeT1(c);
+        const res: any = await c.recordReview(PASS);
+        expect(res.error).toBeUndefined();
+        const raw = rawState(sp);
+        delete raw.reviewEvidence.fileFingerprints;
+        writeFileSync(sp, JSON.stringify(raw), "utf-8");
+        c.reloadFresh();
+        const close: any = await c.implementationComplete({});
+        expect(close.outcome).toBe("checks_passed");
     });
 });
 

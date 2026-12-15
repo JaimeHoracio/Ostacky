@@ -628,6 +628,9 @@ export function projectStateForTool(state: any): Record<string, unknown> {
       ? state.expectedTasks.filter((id: string) => state.tasks?.[id]?.status !== "COMPLETED")
       : null,
     editedFiles: Object.keys(state.fileFingerprints ?? {}),
+    // blind-review-evidence-hardening: evidencia e historial de review para handoff/auditoría.
+    reviewEvidence: state.reviewEvidence ?? null,
+    reviewHistory: Array.isArray(state.reviewHistory) ? state.reviewHistory : [],
   }
 }
 
@@ -825,6 +828,20 @@ export function isEmptyExploreResult(result: unknown): boolean {
 /** explore que responde "no indexado" no es discovery: es fallo (D6). */
 export function isNotIndexedOutput(resultText: string): boolean {
   return /no indexado/i.test(resultText)
+}
+
+/**
+ * ¿El explore viene de un índice stale de CodeGraph (banners que el MCP emite
+ * cuando el watcher aún no re-sincronizó tras escrituras, o con auto-sync
+ * deshabilitado)? Un explore stale NO es un snapshot fresco: el gate no lo
+ * cuenta como discovery, pero habilita lectura directa de disco (ver
+ * `staleReadAllowedByRequest`) para no crear el loop explore→BLOCKED.
+ * Las frases literales quedan fijadas por tests en `tests/discovery-order.test.ts`.
+ * Falso positivo posible si el código explorado cita estas frases: la
+ * consecuencia es habilitar `Read` fresco, nunca bloquear de más.
+ */
+export function isStaleExploreOutput(resultText: string): boolean {
+  return /edited since the last index sync|changed on disk after the last index sync|auto-sync is DISABLED/i.test(resultText)
 }
 
 /** Contador de bloqueos consecutivos de glob/grep (D7). Un allow o un explore válido lo reinicia. */
@@ -1124,6 +1141,10 @@ export default {
     const sessionQuestionBySession = new Map<string, boolean>()
     // Track discovery hit per requestId to avoid blocking after hit
     const discoveryHitByRequest = new Map<string, boolean>()
+    // codegraph-discovery-freshness: el último explore completado trajo un banner stale
+    // del índice. No cuenta como snapshot fresco (sin hit), pero habilita lectura de
+    // disco para no crear el loop explore→BLOCKED contra el índice laggeado.
+    const staleReadAllowedByRequest = new Map<string, boolean>()
     // Degradación de CodeGraph por sesión: timestamp del último fallo real de codegraph_explore.
     const codegraphDegradedBySession = new Map<string, number>()
     // Track Engram hit per session to audit bypass (soft, no BLOCK)
@@ -1232,9 +1253,11 @@ export default {
       sessionQuestionBySession.set(sessionId, intent === "session_question")
       // Horizonte por request: prompts NO-triviales invalidan el discovery hit —
       // la siguiente lectura de código exige un explore fresco (contrato
-      // remove-discovery-cache-phantom + instrucción §1 del agente).
+      // remove-discovery-cache-phantom + instrucción §1 del agente). El permiso
+      // stale muere con el mismo horizonte: pertenece al request, no a la sesión.
       if (shouldInvalidateDiscoveryHit(trivial)) {
         discoveryHitByRequest.delete(sessionId)
+        staleReadAllowedByRequest.delete(sessionId)
         discoveryTextByRequest.delete(sessionId)
         discoveryEmptyByRequest.delete(sessionId)
         discoveryBlockStreak.delete(sessionId)
@@ -1465,7 +1488,11 @@ export default {
         // Sin fallback a disco: la única evidencia válida es un codegraph_explore
         // COMPLETADO en este request (discoveryHitByRequest; el hook "prompt"
         // invalida el hit en cada prompt no-trivial). session.deleted también lo limpia.
-        const discoveryHit = codegraphOk ? discoveryHitByRequest.get(sessionId) === true : false
+        // codegraph-discovery-freshness: un explore stale no marca hit, pero el permiso
+        // acotado deja pasar la lectura fresca de disco (mismo booleano, sin tocar firmas).
+        const discoveryHit = codegraphOk
+          ? discoveryHitByRequest.get(sessionId) === true || staleReadAllowedByRequest.get(sessionId) === true
+          : false
         // glob/grep (discovery-order D5): el explore tiene que cubrir el directorio del patrón.
         const isDiscoverySearch = tool === "glob" || tool === "grep"
         const searchArea = isDiscoverySearch
@@ -1562,7 +1589,9 @@ export default {
                   ttlMs: codegraphDegradedTtlMs(),
                 })
               : false
-            const hasDiscoveryShell = codegraphOkShell ? discoveryHitByRequest.get(sessionId) === true : false
+            const hasDiscoveryShell = codegraphOkShell
+              ? discoveryHitByRequest.get(sessionId) === true || staleReadAllowedByRequest.get(sessionId) === true
+              : false
             if (gatedShell.length > 0 && codegraphOkShell && !hasDiscoveryShell) {
               throw new Error(
                 `BLOCKED: sin discovery estructural en esta sesión — llamá codegraph_codegraph_explore("${gatedShell[0]}") antes de leer código por shell`
@@ -1741,15 +1770,24 @@ export default {
       const exploreText = marksDiscovery(tool) ? (() => { try { return JSON.stringify(event.result ?? "") ?? "" } catch { return "" } })() : ""
       // "no indexado" es fallo, no discovery (D6).
       const exploreNotIndexed = marksDiscovery(tool) && event.status === "completed" && isNotIndexedOutput(exploreText)
+      // codegraph-discovery-freshness: banner de índice stale → no es snapshot fresco.
+      const exploreStale = marksDiscovery(tool) && event.status === "completed" && isStaleExploreOutput(exploreText)
       if (marksDiscovery(tool)) {
         try {
           if (event.status === "completed" && !exploreNotIndexed) {
-            discoveryHitByRequest.set(sessionId, true)
-            if (isEmptyExploreResult(event.result)) discoveryEmptyByRequest.set(sessionId, true)
             discoveryTextByRequest.set(sessionId, ((discoveryTextByRequest.get(sessionId) ?? "") + "\n" + exploreText).slice(-200_000))
             discoveryBlockStreak.set(sessionId, 0)
-            // Recuperación: un explore OK vuelve a activar el gate estricto.
-            codegraphDegradedBySession.delete(sessionId)
+            if (exploreStale) {
+              // Permiso acotado de lectura fresca; sin hit ni empty, y sin tocar la
+              // degradación (stale es lag transitorio, no caída del servicio).
+              staleReadAllowedByRequest.set(sessionId, true)
+            } else {
+              staleReadAllowedByRequest.delete(sessionId)
+              discoveryHitByRequest.set(sessionId, true)
+              if (isEmptyExploreResult(event.result)) discoveryEmptyByRequest.set(sessionId, true)
+              // Recuperación: un explore OK vuelve a activar el gate estricto.
+              codegraphDegradedBySession.delete(sessionId)
+            }
           }
         } catch {}
       }
@@ -1839,6 +1877,15 @@ export default {
           }
         }
         if (isTestRun || mutating) {
+          if (mutating) {
+            // codegraph-discovery-freshness (D1): el disco cambió; el hit de discovery
+            // ya no describe el estado actual. Fuera de `if (s)`: la invalidación es
+            // en memoria y no depende de poder leer el state.
+            discoveryHitByRequest.delete(sessionId)
+            staleReadAllowedByRequest.delete(sessionId)
+            discoveryTextByRequest.delete(sessionId)
+            discoveryEmptyByRequest.delete(sessionId)
+          }
           const s = readState(directory, sessionId)
           if (s) {
             const owned: string[] = []
@@ -1979,6 +2026,7 @@ export default {
             trivialBySession.delete(sid)
             sessionQuestionBySession.delete(sid)
             discoveryHitByRequest.delete(sid)
+            staleReadAllowedByRequest.delete(sid)
             engramHitBySession.delete(sid)
             discoveryTextByRequest.delete(sid)
             discoveryEmptyByRequest.delete(sid)

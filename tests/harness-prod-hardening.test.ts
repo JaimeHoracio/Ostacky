@@ -581,7 +581,7 @@ describe('11.2 progresión visible post-INLINE', () => {
     expect((v.verificationFailed ?? []).join(' ')).toContain('sin review ciego válido');
     expect(v.pending.length).toBe(0);
     // task-correctness-review-gate: un run 1+ exige review ciego registrado para cerrar.
-    const rv = await c.recordReview({ verdict: 'pass', findings: [] });
+    const rv = await c.recordReview({ verdict: 'pass', findings: [], checklist: ['harness: gate de review ciego'] });
     expect(rv.error).toBeUndefined();
     const v2 = await c.verifyIntegrity();
     expect(v2.ok).toBe(true);
@@ -752,7 +752,7 @@ describe('bundle-freshness: undeclaredTasks fail-fast', () => {
     const done2: any = await c.completeTask({ taskId: 'T2', filePath: 'b.ts' });
     expect(done2.error ?? done2.verificationFailed).toBeUndefined();
 
-    const review: any = await c.recordReview({ verdict: 'pass', findings: [] });
+    const review: any = await c.recordReview({ verdict: 'pass', findings: [], checklist: ['harness: gate de review ciego'] });
     expect(review.ok).toBe(true);
     const fin: any = await c.implementationComplete({});
     expect(fin.outcome).toBe('checks_passed');

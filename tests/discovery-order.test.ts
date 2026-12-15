@@ -5,7 +5,7 @@ import {
   isCodeReadGated, shouldBlockCodeRead, shouldBlockDiscoveryTool, isCodegraphGateActive,
   marksCodegraphFailure, marksEngramFailure, staticDirOf, discoveryCoversArea, isNotIndexedOutput,
   isEmptyExploreResult, discoveryLoopNext, DISCOVERY_LOOP_THRESHOLD, engramDegraded,
-  shouldBlockEngramEdit, engramDegradedTtlMs, shellReadTargets,
+  shouldBlockEngramEdit, engramDegradedTtlMs, shellReadTargets, isStaleExploreOutput,
 } from "../assets/plugins/ostacky-controller/index.ts"
 
 const base = { isCodeFile: true, isLiteralGrep: false, isSpecTasksPath: false, isDocsPath: false, isTaskTracked: false }
@@ -71,6 +71,20 @@ describe("discovery-order: CodeGraph no indexado y fallos (D6)", () => {
   })
   it("auto degradado dentro del TTL → gate inactivo", () => {
     expect(isCodegraphGateActive({ mode: "auto", available: true, degradedSince: Date.now(), now: Date.now(), ttlMs: 60_000 })).toBe(false)
+  })
+})
+
+describe("codegraph-discovery-freshness: explore stale", () => {
+  it("los banners literales de stale del índice → true", () => {
+    expect(isStaleExploreOutput("⚠️ Some files referenced below were edited since the last index sync…")).toBe(true)
+    expect(isStaleExploreOutput("edited since the last index sync")).toBe(true)
+    expect(isStaleExploreOutput("file.ts changed on disk after the last index sync")).toBe(true)
+    expect(isStaleExploreOutput("CodeGraph auto-sync is DISABLED — the whole index is frozen")).toBe(true)
+  })
+  it("un explore normal y el vacío → false", () => {
+    expect(isStaleExploreOutput("src/a.ts: createOrder — verbatim source")).toBe(false)
+    expect(isStaleExploreOutput("")).toBe(false)
+    expect(isStaleExploreOutput("no indexado")).toBe(false)
   })
 })
 

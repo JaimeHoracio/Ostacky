@@ -121,8 +121,10 @@ export const DEFAULT_STATE = {
   // { changeId, source: 'tasks.md'|'inline'|'superpowers'|'none', taskIds, checks: Record<string,string> }
   closeoutRun: null,
   // task-correctness-review-gate: evidencia del reviewer ciego registrada con record_review.
-  // { ts, lastMutationTs, verdict: 'pass'|'findings', findings: [{severity, declaredSeverity?, kind?, specRef?, codeRef, detail}] }
+  // { ts, lastMutationTs, verdict: 'pass'|'findings', findings: [{severity, declaredSeverity?, kind?, specRef?, codeRef, detail}], checklist?, fileFingerprints? }
   reviewEvidence: null,
+  // blind-review-evidence-hardening: evidencias previas reemplazadas (últimas 10); el gate NO lo lee.
+  reviewHistory: [],
   auditSeq: 0,
   degraded: false,
   schemaVersion: 2,

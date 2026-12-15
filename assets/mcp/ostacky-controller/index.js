@@ -736,6 +736,22 @@ function fingerprintFor(filePath, statePath) {
     }
 }
 
+/**
+ * blind-review-evidence-hardening H2: archivos cuyo fingerprint actual difiere del
+ * snapshot guardado al registrar el review (o que ya no existen). Sin snapshot
+ * (evidencia legacy) devuelve [] y manda la regla temporal vigente. Sin regex.
+ */
+function reviewSnapshotMismatches(ev, statePath) {
+    const snap = ev && typeof ev === 'object' ? ev.fileFingerprints : null;
+    if (!snap || typeof snap !== 'object' || Array.isArray(snap)) return [];
+    const out = [];
+    for (const [p, fp] of Object.entries(snap)) {
+        if (typeof fp !== 'string' || !fp) continue;
+        if (fingerprintFor(p, statePath) !== fp) out.push(p);
+    }
+    return out;
+}
+
 class OstackyController {
     #statePath;
     #state;
@@ -1749,6 +1765,7 @@ class OstackyController {
             tasks: {},
             fileFingerprints: {},
             reviewEvidence: null,
+            reviewHistory: [],
             closeoutRun: null,
             expectedTasks: null,
             expectedTaskCount: null,
@@ -2587,6 +2604,9 @@ class OstackyController {
                 typeof ev.ts === 'number' &&
                 (lastMut === null || ev.ts >= lastMut);
             if (!reviewOk) failures.push('sin review ciego válido posterior a la última edición');
+            for (const p of reviewSnapshotMismatches(ev, this.#statePath)) {
+                failures.push(`sin review ciego válido: ${p} cambió tras el review (snapshot)`);
+            }
         }
         // Fingerprints stale o faltantes (misma regla que el gate previo).
         const staleFiles = [];
@@ -3107,6 +3127,10 @@ class OstackyController {
                     if (!reviewOk && !verificationFailed.some((f) => f.includes('sin review ciego'))) {
                         verificationFailed.push('sin review ciego válido posterior a la última edición');
                     }
+                    for (const p of reviewSnapshotMismatches(ev, this.#statePath)) {
+                        const msg = `sin review ciego válido: ${p} cambió tras el review (snapshot)`;
+                        if (!verificationFailed.includes(msg)) verificationFailed.push(msg);
+                    }
                 }
             }
         } catch {}
@@ -3129,7 +3153,7 @@ class OstackyController {
      * declara bloqueante sin specRef se degrada a low (declaredSeverity conserva lo
      * declarado); spec_ambiguity se fuerza a medium. Verdict pass con bloqueantes → error.
      */
-    async recordReview({ verdict, findings } = {}) {
+    async recordReview({ verdict, findings, checklist } = {}) {
         this.#load();
         const denied = await this.#foreignOwnerError('record_review');
         if (denied) return denied;
@@ -3140,6 +3164,27 @@ class OstackyController {
             return { error: `invalid verdict: ${verdict} (expected "pass" or "findings")` };
         }
         const rawFindings = Array.isArray(findings) ? findings : [];
+        // blind-review-evidence-hardening H1: checklist congelada, normalizada sin regex (tipos/longitudes).
+        const normalizedChecklist = [];
+        if (checklist !== undefined && checklist !== null) {
+            if (!Array.isArray(checklist)) {
+                return { error: 'checklist inválida: debe ser un arreglo de strings' };
+            }
+            if (checklist.length > 200) {
+                return { error: `checklist excede 200 ítems (${checklist.length})` };
+            }
+            for (let i = 0; i < checklist.length; i++) {
+                const item = checklist[i];
+                if (typeof item !== 'string' || !item.trim()) {
+                    return { error: `checklist[${i}] inválida: cada ítem debe ser un string no vacío` };
+                }
+                const trimmedItem = item.trim();
+                if (trimmedItem.length > 500) {
+                    return { error: `checklist[${i}] excede 500 caracteres` };
+                }
+                normalizedChecklist.push(trimmedItem);
+            }
+        }
         const SEVERITIES = ['critical', 'high', 'medium', 'low'];
         const normalized = [];
         for (let i = 0; i < rawFindings.length; i++) {
@@ -3190,12 +3235,54 @@ class OstackyController {
                 blocking: blocking.length,
             };
         }
+        // blind-review-evidence-hardening H3: un pass prematuro no es evidencia válida; primero completar las tasks.
+        if (verdict === 'pass') {
+            const runForPending =
+                this.#state.closeoutRun && typeof this.#state.closeoutRun === 'object' ? this.#state.closeoutRun : null;
+            const idsForPending =
+                Array.isArray(runForPending?.taskIds) && runForPending.taskIds.length > 0
+                    ? runForPending.taskIds
+                    : Array.isArray(this.#state.expectedTasks)
+                      ? this.#state.expectedTasks
+                      : [];
+            const pendingReview = idsForPending.filter(
+                (id) => !this.#state.tasks?.[id] || this.#state.tasks[id].status !== 'COMPLETED'
+            );
+            if (pendingReview.length > 0) {
+                return {
+                    error: `verdict "pass" con tasks pendientes: ${pendingReview.join(', ')} — completá las tasks antes del review`,
+                    pending: pendingReview,
+                };
+            }
+        }
+        // H1: en runs con reviewRequired, un pass sin checklist congelada no es evidencia completa.
+        if (verdict === 'pass' && this.#state.closeoutRun?.reviewRequired === true && normalizedChecklist.length === 0) {
+            return {
+                error:
+                    'pass sin checklist: en runs con reviewRequired el review exige la checklist congelada no vacía en el campo checklist',
+            };
+        }
+        // blind-review-evidence-hardening H4: la evidencia previa no se pierde; queda en el historial.
+        const prevReviewEvidence =
+            this.#state.reviewEvidence && typeof this.#state.reviewEvidence === 'object' ? this.#state.reviewEvidence : null;
+        // H2: snapshot de fingerprints corrientes de los archivos trackeados al momento del review.
+        const reviewedFingerprints = {};
+        for (const p of Object.keys(this.#state.fileFingerprints || {})) {
+            const fp = fingerprintFor(p, this.#statePath);
+            if (fp) reviewedFingerprints[p] = fp;
+        }
         this.#state.reviewEvidence = {
             ts: Date.now(),
             lastMutationTs: typeof this.#state.lastMutationTs === 'number' ? this.#state.lastMutationTs : null,
             verdict,
             findings: normalized,
+            checklist: normalizedChecklist,
+            fileFingerprints: reviewedFingerprints,
         };
+        if (prevReviewEvidence) {
+            const hist = Array.isArray(this.#state.reviewHistory) ? this.#state.reviewHistory : [];
+            this.#state.reviewHistory = [...hist, prevReviewEvidence].slice(-10);
+        }
         await this.#persist();
         await this.#audit(
             this.#state.state,
@@ -3209,6 +3296,7 @@ class OstackyController {
             findings: normalized.length,
             blocking: blocking.length,
             degraded: normalized.filter((f) => f.declaredSeverity).length,
+            checklist: normalizedChecklist.length,
         };
     }
 
@@ -4595,11 +4683,15 @@ server.registerTool(
                 )
                 .optional()
                 .describe('Reviewer findings'),
+            checklist: z
+                .array(z.string())
+                .optional()
+                .describe('Frozen checklist items built from the spec before reading code — required non-empty for pass when reviewRequired'),
         }),
     },
-    safeHandler(async ({ verdict, findings }) => {
+    safeHandler(async ({ verdict, findings, checklist }) => {
         log('tool:record_review', { verdict });
-        return await controller.recordReview({ verdict, findings });
+        return await controller.recordReview({ verdict, findings, checklist });
     })
 );
 

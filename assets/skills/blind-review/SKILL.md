@@ -2,7 +2,7 @@
 name: blind-review
 description: Review ciego de correctitud spec↔código como condición de cierre. Úsalo cuando un run 1+ (o 0+1 con API) terminó de implementar y el orquestador debe despachar un revisor independiente antes de implementation_complete.
 license: MIT
-compatibility: Requiere el change activo (proposal/design/specs/tasks) y el manifiesto de archivos tocados del run.
+compatibility: Requiere el change activo (proposal/design/specs/tasks) o el Paquete DIRECT definido abajo, y el manifiesto de archivos tocados del run.
 metadata:
   author: Ostacky
   version: "1.0"
@@ -18,6 +18,10 @@ El orquestador te pasa exactamente esto, nada más:
 
 - **Adentro**: `proposal.md`, `design.md`, specs delta y `tasks.md` del change activo; manifiesto de archivos tocados por el run; el diff de esos archivos.
 - **Afuera** (si el paquete lo trae, ignoralo y avísalo como `low`): historial del chat, resumen o justificaciones del implementador, log de auditoría narrativo, memoria Engram.
+
+**Paquete DIRECT** (runs sin change activo): las declaraciones `— verificar:` fijadas al registrar el run, el snapshot de ejecución (archivos, nivel, `hasAPI`), el manifiesto y el diff. Tu checklist del Paso 1 se extrae de esas declaraciones; su cobertura es la de las verificaciones fijadas, no la de un spec en prosa — declaralo así en tu salida.
+
+**Manifiesto**: unión de los archivos trackeados por el controller (`fileFingerprints`) y el diff de nombres contra la base declarada en el prompt de despacho (fallback: los archivos que nombran las tasks). Si el manifiesto deja afuera un archivo que el diff muestra tocado, tratá el del diff como parte del paquete y avisalo como `low`.
 
 No llames `mem_context` ni `mem_search`: la memoria ancla a decisiones previas y este review contrasta contra el spec presente.
 
@@ -60,6 +64,7 @@ Devolvé findings con esta forma exacta; el orquestador los registra tal cual:
 ```json
 {
   "verdict": "pass | findings",
+  "checklist": ["requisito 1 del spec (archivo:sección)", "requisito 2 del spec (archivo:sección)"],
   "findings": [
     {
       "severity": "critical | high | medium | low",
@@ -72,6 +77,7 @@ Devolvé findings con esta forma exacta; el orquestador los registra tal cual:
 }
 ```
 
+- `checklist`: tu lista congelada del Paso 1, un ítem por requisito (con su cita al spec). Es obligatoria y no vacía cuando el verdict es `"pass"` en un run con `reviewRequired`: el controller rechaza el registro sin ella. En `"findings"` es opcional pero recomendable.
 - `verdict: "pass"` solo si cero findings bloqueantes. Con bloqueantes, `verdict: "findings"`.
 - Los requisitos de la checklist sin evidencia también son findings (con el `specRef` del requisito y el `codeRef` del lugar donde debería estar, o el archivo más cercano).
 - Si el paquete trae contexto prohibido (chat, resumen del implementador), sumá un `low` avisándolo.
