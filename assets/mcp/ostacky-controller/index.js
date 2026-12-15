@@ -4437,7 +4437,7 @@ function safeHandler(fn, options = {}) {
 
 const server = new McpServer({
     name: 'ostacky-controller',
-    version: '0.11.6',
+    version: '0.11.7',
 });
 
 server.registerTool(
@@ -5077,7 +5077,7 @@ function setupGracefulShutdown(ctrl) {
 }
 
 async function main() {
-    log('Starting ostacky-controller MCP v0.11.6...');
+    log('Starting ostacky-controller MCP v0.11.7...');
     log('State path:', { path: statePath });
     // Clean up stale tmp/lock files from previous runs
     cleanupTmpFiles(statePath);
