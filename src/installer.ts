@@ -85,11 +85,15 @@ function getVerifiedNodeExecutable(): string {
     return nodeExecutable;
 }
 
-function validateMcpModule(nodeExecutable: string, serverPath: string, cwd: string): void {
+function validateMcpModule(nodeExecutable: string, serverPath: string, cwd: string, projectRoot?: string): void {
     try {
         execFileSync(nodeExecutable, ['--input-type=module', '--eval', 'await import(process.env.OSTACKY_MCP_PROBE)'], {
             cwd,
-            env: { ...process.env, OSTACKY_MCP_PROBE: pathToFileURL(serverPath).href },
+            env: {
+                ...process.env,
+                OSTACKY_MCP_PROBE: pathToFileURL(serverPath).href,
+                ...(projectRoot ? { OSTACKY_PROJECT_ROOT: projectRoot } : {}),
+            },
             stdio: 'pipe',
             timeout: 15_000,
         });
@@ -119,9 +123,11 @@ export interface McpProbeOptions {
      * from `requiredTools` — true if it includes `'start_request'`.
      */
     exerciseWrite?: boolean;
+    /** Project root passed to a staged controller probe. */
+    projectRoot?: string;
 }
 
-const DEFAULT_PROBE_OPTIONS: Required<McpProbeOptions> = {
+const DEFAULT_PROBE_OPTIONS: Required<Pick<McpProbeOptions, 'requiredTools' | 'exerciseWrite'>> = {
     requiredTools: ['ping', 'start_request', 'record_review', 'complete_task', 'implementation_complete'],
     exerciseWrite: true,
 };
@@ -152,6 +158,7 @@ export async function probeMcpServer(
                 env: {
                     ...process.env,
                     ...(statePath ? { OSTACKY_STATE_PATH: statePath } : {}),
+                    ...(options.projectRoot ? { OSTACKY_PROJECT_ROOT: options.projectRoot } : {}),
                 },
                 stdio: ['pipe', 'pipe', 'pipe'],
                 windowsHide: true,
@@ -253,7 +260,7 @@ export async function probeMcpServer(
                 params: {
                     protocolVersion: '2025-03-26',
                     capabilities: {},
-                    clientInfo: { name: 'ostacky-installer', version: '0.11.7' },
+                    clientInfo: { name: 'ostacky-installer', version: '0.11.8' },
                 },
             });
         });
@@ -585,15 +592,16 @@ export async function installMcpServer(item: ManifestItem, manifest: Manifest, p
         if (!existsSync(stagedServerPath)) {
             throw new Error(`El MCP ${item.name} no contiene index.js después de instalarse.`);
         }
-        validateMcpModule(nodeExecutable, stagedServerPath, staging);
+        const isController = item.name === 'ostacky-controller';
+        const probeProjectRoot = isGlobalScope ? staging : projectRoot;
+        validateMcpModule(nodeExecutable, stagedServerPath, staging, isController ? probeProjectRoot : undefined);
         // Per-MCP probe contract: only ostacky-controller owns `ping`+`start_request`
         // and can exercise a state-writing call. Other MCPs (e.g. openspec) have
         // their own tool surfaces we don't want to hardcode; we just verify the
         // handshake (initialize + notifications/initialized + tools/list without
         // errors). See McpProbeOptions for details.
-        const isController = item.name === 'ostacky-controller';
         const probeOptions: McpProbeOptions = isController
-            ? { requiredTools: CONTROLLER_PROBE_TOOLS, exerciseWrite: true }
+            ? { requiredTools: CONTROLLER_PROBE_TOOLS, exerciseWrite: true, projectRoot: probeProjectRoot }
             : { requiredTools: [], exerciseWrite: false };
         await probeMcpServer(
             nodeExecutable,
@@ -772,7 +780,7 @@ export function uninstallAll(paths: OpenCodePaths): void {
             } catch {}
         }
     }
-    // Package dir (formato V2 desde v0.11.7): requiere rm recursivo, no unlink
+    // Package dir (formato V2 desde v0.11.8): requiere rm recursivo, no unlink
     const packageDir = join(paths.plugins, 'ostacky-controller');
     if (existsSync(packageDir)) {
         try {

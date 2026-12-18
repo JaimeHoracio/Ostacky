@@ -111,6 +111,26 @@ describe('createMcpConfigEntry', () => {
         expect(leftovers).toEqual([]);
     });
 
+    it('probes controller when cwd has no .opencode ancestor (global install regression)', async () => {
+        const { mkdtempSync, rmSync } = await import('fs');
+        const { tmpdir } = await import('os');
+        const probeRoot = mkdtempSync(join(tmpdir(), 'ostacky-global-probe-'));
+        const probeState = join(probeRoot, '.probe-state.json');
+        try {
+            await expect(
+                probeMcpServer(
+                    process.execPath,
+                    join(import.meta.dir, '..', 'assets', 'mcp', 'ostacky-controller', 'index.js'),
+                    probeRoot,
+                    probeState,
+                    { projectRoot: probeRoot }
+                )
+            ).resolves.toBeUndefined();
+        } finally {
+            try { rmSync(probeRoot, { recursive: true, force: true }); } catch {}
+        }
+    });
+
     it('probes non-controller MCPs (e.g. openspec) with handshake-only validation (regression: E2)', async () => {
         // Regression test for the OpenSpec install bug: the bundled openspec MCP
         // exposes `openspec_list`, `openspec_propose`, `openspec_archive`,
