@@ -164,8 +164,18 @@ describe('isAuthoritativeFingerprintResult (ausencia solo con forma exitosa)', (
     it('ping exitoso y get_state exitoso son autoritativos, con y sin hash', () => {
         expect(isAuthoritativeFingerprintResult({ pong: true, degraded: false })).toBe(true);
         expect(isAuthoritativeFingerprintResult({ pong: true, buildSha256: fp })).toBe(true);
-        expect(isAuthoritativeFingerprintResult({ state: 'EXECUTING_INLINE', revision: 3, buildSha256: fp })).toBe(true);
-        expect(isAuthoritativeFingerprintResult({ state: 'EXECUTING_INLINE', revision: 3 })).toBe(true);
+        // get_state del MCP devuelve el state completo + callerSessionId (su marca exclusiva)
+        expect(isAuthoritativeFingerprintResult({ state: 'EXECUTING_INLINE', revision: 3, callerSessionId: 'ses_1', buildSha256: fp })).toBe(true);
+        expect(isAuthoritativeFingerprintResult({ state: 'EXECUTING_INLINE', revision: 3, callerSessionId: 'ses_1' })).toBe(true);
+        expect(isAuthoritativeFingerprintResult({ state: 'EXECUTING_INLINE', revision: 3, callerSessionId: null })).toBe(true);
+    });
+    it('start_request no es autoritativo: su forma mínima {state,revision} no infiere ausencia', () => {
+        expect(isAuthoritativeFingerprintResult({ state: 'INTERPRETATION_PENDING', revision: 24, requestId: 'req-1', ownerSessionId: 'ses_1', continued: false })).toBe(false);
+        expect(isAuthoritativeFingerprintResult({ state: 'EXECUTION_ANALYSIS', revision: 26, routeChoice: 'DIRECT' })).toBe(false);
+        expect(isAuthoritativeFingerprintResult({ state: 'ROUTE_DECISION_PENDING', revision: 3 })).toBe(false);
+    });
+    it('conflict de start_request (con callerSessionId) tampoco es autoritativo', () => {
+        expect(isAuthoritativeFingerprintResult({ conflict: true, state: 'EXECUTING_INLINE', revision: 3, callerSessionId: 'ses_2' })).toBe(false);
     });
     it('errores y resultados sin forma no son autoritativos (no inferir ausencia)', () => {
         expect(isAuthoritativeFingerprintResult({ error: 'x', current_state: 'EXECUTING_INLINE' })).toBe(false);
@@ -175,7 +185,8 @@ describe('isAuthoritativeFingerprintResult (ausencia solo con forma exitosa)', (
     });
     it('formas envueltas {output:<json>} y content[].text también cuentan (regresión ronda 4)', () => {
         expect(isAuthoritativeFingerprintResult({ output: JSON.stringify({ pong: true }) })).toBe(true);
-        expect(isAuthoritativeFingerprintResult({ output: JSON.stringify({ state: 'EXECUTING_INLINE', revision: 3 }) })).toBe(true);
+        expect(isAuthoritativeFingerprintResult({ output: JSON.stringify({ state: 'EXECUTING_INLINE', revision: 3, callerSessionId: 'ses_1' }) })).toBe(true);
+        expect(isAuthoritativeFingerprintResult({ output: JSON.stringify({ state: 'INTERPRETATION_PENDING', revision: 24, continued: false }) })).toBe(false);
         expect(isAuthoritativeFingerprintResult([{ type: 'text', text: JSON.stringify({ pong: true }) }])).toBe(true);
         expect(isAuthoritativeFingerprintResult({ output: JSON.stringify({ error: 'x', current_state: 'EXECUTING_INLINE' }) })).toBe(false);
     });

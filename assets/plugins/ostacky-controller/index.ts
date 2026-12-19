@@ -372,15 +372,19 @@ function candidateResultObjects(result: unknown): any[] {
 /**
  * ¿El resultado tiene forma de ping/get_state EXITOSO? Solo con esta forma la
  * ausencia de buildSha256 es evidencia (bundle viejo): un error/blocked sin
- * el campo no dice nada del proceso. ping: pong===true. get_state: state
- * string + revision numérica (el payload de error del controller no los trae
- * en la raíz con esos tipos… verificado contra el handler: el error va como
- * {error, suggestion}).
+ * el campo no dice nada del proceso. ping: pong===true. get_state: el MCP
+ * devuelve el state completo + callerSessionId (marca exclusiva de ese
+ * handler, verificado contra getState). state+revision a secas NO alcanza:
+ * start_request, record_discovery, consume_* y request_clarification
+ * devuelven esa forma mínima sin fingerprint, y vía `execute` (Code Mode)
+ * el resultado llega sin el nombre del tool interno — etiquetarlos
+ * autoritativos producía el falso positivo «sin buildSha256». El conflict
+ * de start_request trae callerSessionId pero no es get_state: se excluye.
  */
 export function isAuthoritativeFingerprintResult(result: unknown): boolean {
   for (const obj of candidateResultObjects(result)) {
     if (obj.pong === true) return true
-    if (typeof obj.state === "string" && typeof obj.revision === "number") return true
+    if (obj.conflict !== true && typeof obj.state === "string" && typeof obj.revision === "number" && "callerSessionId" in obj) return true
   }
   return false
 }
