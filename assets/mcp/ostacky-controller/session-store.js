@@ -6,7 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_STATE } from "./controller-core.js";
-import { decideSlot, isActiveSlot, isStaleAbandonable, nextRevision } from "./session-slots.js";
+import { decideSlot, isActiveSlot, isStaleAbandonable, nextRevision, TERMINAL_REQUEST_STATES } from "./session-slots.js";
 const FILE_ACTIVITY_RETENTION_MS = 24 * 60 * 60 * 1000;
 export function noteFileEdit(opencodeDir, sessionId, filePath, now, windowMs) {
   return withIndexLock(opencodeDir, () => {
@@ -106,6 +106,16 @@ function toInfo(slot, r) {
     staleAbandonedAt: r.staleAbandonedAt ?? null
   };
 }
+function orphanNotice(idx, sessionId, now, cfg) {
+  const orphans = Object.entries(idx.slots).map(([s, r]) => ({ slot: s, rec: r, info: toInfo(s, r) })).filter(({ rec, info }) => !!rec.sessionId && rec.sessionId !== sessionId && !rec.quarantined && !!rec.requestId && !TERMINAL_REQUEST_STATES.includes(rec.state ?? "") && !isActiveSlot(info, now, cfg));
+  if (orphans.length === 0)
+    return [];
+  const list = orphans.map(({ slot, rec }) => {
+    const idleMin = Math.round((now - Math.max(rec.ownerHeartbeat, rec.lastUsedAt)) / 60000);
+    return `${slot} (${rec.changeId ?? rec.requestId}, ${rec.state ?? "sin estado"}, sin actividad ${idleMin} min)`;
+  }).join("; ");
+  return [`Hay ${orphans.length} request(s) no terminada(s) en otra sesión sin actividad reciente: ${list}. No se reasignan ni se modifican; su progreso sigue en su slot.`];
+}
 function resetSlotFile(opencodeDir, slot, previousRevision) {
   const state = { ...structuredClone(DEFAULT_STATE), revision: nextRevision(previousRevision) };
   writeAtomic(slotPath(opencodeDir, slot), JSON.stringify(state, null, 2));
@@ -158,6 +168,7 @@ export function bindSession(args) {
       const target = idx.slots[args.replaceSlot];
       if (!target)
         return { kind: "blocked", reason: `slot ${args.replaceSlot} no existe` };
+      const previous = { sessionId: target.sessionId, requestId: target.requestId, state: target.state };
       resetSlotFile(opencodeDir, args.replaceSlot, readSlotRevision(opencodeDir, args.replaceSlot));
       if (target.sessionId) {
         idx.replaced = idx.replaced ?? {};
@@ -166,7 +177,16 @@ export function bindSession(args) {
       Object.assign(target, emptyRecord({ sessionId, sessionName: name, assignedAt: now, lastUsedAt: now, ownerHeartbeat: now, overflow: target.overflow }));
       idx.revision += 1;
       writeAtomic(indexPath(opencodeDir), JSON.stringify(idx, null, 2));
-      return { kind: "bound", slot: args.replaceSlot, statePath: slotPath(opencodeDir, args.replaceSlot), notify: [`Slot ${args.replaceSlot} sustituido por confirmación del usuario (slot_takeover).`] };
+      return {
+        kind: "bound",
+        slot: args.replaceSlot,
+        statePath: slotPath(opencodeDir, args.replaceSlot),
+        notify: [`Slot ${args.replaceSlot} sustituido por confirmación del usuario (slot_takeover).`],
+        auditEvents: [{
+          decision: "slot_takeover",
+          reasoning: `slot=${args.replaceSlot} previousSessionId=${previous.sessionId ?? "none"} requestId=${previous.requestId ?? "none"} state=${previous.state ?? "unknown"} newSessionId=${sessionId}`
+        }]
+      };
     }
     const replacedInfo = idx.replaced?.[sessionId];
     if (replacedInfo) {
@@ -258,7 +278,7 @@ export function bindSession(args) {
       kind: "bound",
       slot,
       statePath: slotPath(opencodeDir, slot),
-      notify: [...notify, ...sweepNotify],
+      notify: [...notify, ...sweepNotify, ...orphanNotice(idx, sessionId, now, cfg)],
       auditEvents
     };
   });

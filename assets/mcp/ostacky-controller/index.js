@@ -2943,8 +2943,19 @@ class OstackyController {
             };
         }
         if (Array.isArray(taskIds) && taskIds.length > 0) {
+            // Replan: un lastHandoff/fallback del plan anterior taparía los IDs nuevos en el hint de recovery.
+            const _prevPlan = Array.isArray(this.#state.expectedTasks) ? this.#state.expectedTasks : [];
+            const _planChanged = _prevPlan.length > 0 && (_prevPlan.length !== taskIds.length || _prevPlan.some((id, i) => id !== taskIds[i]));
             this.#state.expectedTasks = [...taskIds];
             this.#state.expectedTaskCount = taskIds.length;
+            if (_planChanged) {
+                const _hadHandoff = !!this.#state.lastHandoff;
+                this.#state.lastHandoff = null;
+                if (this.#statePath) {
+                    try { unlinkSync(handoffFallbackPath(this.#opencodeDir, this.#callerSessionId)); } catch {}
+                }
+                await this.#audit('HANDOFF', 'handoff_invalidated', `expectedTasks cambió (${_prevPlan.length}→${taskIds.length}); fallback descartado; lastHandoff previo=${_hadHandoff}`);
+            }
             // fix-executing-inline-stuck: fusionar, nunca pisar con null (este era el bug).
             const _mergedInline = mergeCloseoutChecks(_baseChecks, _explicitChecks, taskIds);
             const _overridesInline = changedCheckDeclarations(_baseChecks, _mergedInline);

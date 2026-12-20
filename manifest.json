@@ -8,7 +8,7 @@
       "file": "assets/agents/ostacky.md",
       "description": "Orquestador con recuperación automática (nunca se congela), ruteo por nivel de impacto, controller MCP con SDK oficial, edición segura con fallback inline, y delegación en OpenSpec + Superpowers. v0.11.8: prune de skills obsoletas, lastHandoff, getAvailableTransitions, consecutiveFailures real, mem_session_summary automático al cierre.",
       "version": "0.11.8",
-      "sha256": "53ef83df8ac5bb511567a33de99ee16800c2fbabfe4d31663acd49960d7fb396"
+      "sha256": "2b84e9afc5cd0cab80dc9ce76cc7e4262b3dbbca4e9502cd5dfa9f534eec2015"
     }
   ],
   "commands": [
@@ -17,7 +17,7 @@
       "file": "assets/commands/install-stack.md",
       "description": "Instala el stack tecnológico del proyecto (CodeGraph, skills, OpenSpec, Engram, controller plugin). v0.11.8: controller plugin como alma hard-gate, Context7 removido del stack.",
       "version": "0.11.8",
-      "sha256": "9092735be54ac33923e30d49bf5b23168e9651cec6acea46e68b1257fff15a65"
+      "sha256": "dac5b0c1f616a1aca636e87577446e0ba78ccbc68078c64092fb4b15c4b9b385"
     },
     {
       "name": "opsx-sync",
@@ -33,8 +33,8 @@
       "file": "assets/mcp/ostacky-controller/",
       "description": "Máquina de estados persistida con @modelcontextprotocol/server SDK. v0.11.8: 22 tools (incluye set_handoff, get_handoff, clear_handoff, get_available_transitions funcional). Bugfixes: consecutiveFailures real, lastHandoff state, defaultChoice persistido. Robustez: degraded mode automático tras 3 fallos, persistence condicional para Nivel 0, prune de skills obsoletas.",
       "version": "0.11.8",
-      "sha256": "151247275a0be0d9a61c2ef7daff961a64503adc67579af3014eaa6dbffed5a9",
-      "sourceSha256": "0b066bde9ce6d8607dbfeb733e14fedc6b4d0ce25179e060c799c9ad5d355975"
+      "sha256": "e4eeab602209d92e86679cf41b326990266cf9da4dc351c729191baab6ab9fee",
+      "sourceSha256": "4cb970b116b926ada8b8227eb1ce61c5d2646666f70eee8ff57fe5a9c9efacd5"
     },
     {
       "name": "openspec",
@@ -72,7 +72,7 @@
       "file": "assets/skills/subagent-driven-development/SKILL.md",
       "description": "Skill de ejecución con subagentes (Superpowers) — ejecuta solo después de confirmación del coordinador Ostacky",
       "version": "0.11.8",
-      "sha256": "1a42d714a9a13faf05f0bf7b580e8d837c2e77a5633839542ccce603023419e8"
+      "sha256": "bfe707c9257b7fb9a83bc071930b1d3a2f47cda93becc40cbc1aeba7f2c41181"
     },
     {
       "name": "dispatching-parallel-agents",
@@ -107,7 +107,7 @@
       "file": "assets/skills/openspec-propose/SKILL.md",
       "description": "Skill de generación de proposal (OpenSpec)",
       "version": "0.11.8",
-      "sha256": "9049b944cea88a5428fd5d77b411a0ed32d169ad68acda911b68365fac08f38f"
+      "sha256": "cf1a360cd63d969745910ce2760a715f408bc5f440becf6f1c6d3c91d086de24"
     },
     {
       "name": "openspec-apply-change",
@@ -135,21 +135,21 @@
       "file": "assets/skills/using-git-worktrees/SKILL.md",
       "description": "Skill de uso de git worktrees para aislamiento de trabajo",
       "version": "0.11.8",
-      "sha256": "93341bc1b7c053618a8b6dc07e3615b77990d7b549a0201f5835d95fef67ce13"
+      "sha256": "4ec9c8e6b7c854704b1a29ef3f6cfd28c1a15384c619639b004866d05256b2eb"
     },
     {
       "name": "using-superpowers",
       "file": "assets/skills/using-superpowers/SKILL.md",
       "description": "Skill de orquestación de Superpowers skills",
       "version": "0.11.8",
-      "sha256": "7e54536f96d2a379185a10bfc1e970850caa2561b6d8aca7080f0defea0381a4"
+      "sha256": "d85cf7957ab1431cdc5c37dad3c5424057aaaf1fc8125cc674707985becc0a10"
     },
     {
       "name": "writing-skills",
       "file": "assets/skills/writing-skills/SKILL.md",
       "description": "Skill de creación y edición de skills",
       "version": "0.11.8",
-      "sha256": "3d76b906cee518a2b809febb70db95697a35b9f368986bb504b4120c3bfb437a"
+      "sha256": "e92f85b890d3c26e85aff4d14178f05e635f5bad9de424514c19d8c7e4cbaf2a"
     },
     {
       "name": "graceful-degradation",

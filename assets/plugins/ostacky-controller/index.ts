@@ -403,6 +403,14 @@ export function compactionPayload(state: any, directory: string, sessionID?: str
   }
 }
 
+/**
+ * Nota para el compactador: lleva los pendientes reales al resumen sin depender del siguiente
+ * mensaje del usuario (el hint de recovery solo se inyecta en el hook `prompt`).
+ */
+export function compactionResumeNote(pending: string[], requestId?: string | null) {
+  return `[OSTACKY — incluí en el resumen de compactación: request ${requestId ?? "sin id"} en curso. Pendientes: ${pending.join(", ")}. Al retomar, llamá ostacky_get_state antes de editar y no re-ejecutes las tasks COMPLETED.]`
+}
+
 /** Sleep sincrónico acotado — los call sites del plugin son sync. */
 function sleepSync(ms: number): void {
   try {
@@ -2063,6 +2071,11 @@ export default {
         const tmp = `${fallbackPath}.tmp.${process.pid}`
         writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf-8")
         renameSync(tmp, fallbackPath)
+        // Pendientes también al compactador (no solo al fallback): si la compactación ocurre en mitad
+        // de un run, no hay siguiente mensaje del usuario donde se inyecte el hint de recovery.
+        if (payload.pendingTasks.length > 0 && Array.isArray(event.system)) {
+          event.system.push({ type: "text", text: compactionResumeNote(payload.pendingTasks, current?.requestId) })
+        }
         // Hook nativo de handoff: persiste el fallback cuando OpenCode compacta.
       } catch {}
     })

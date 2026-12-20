@@ -11,7 +11,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_STATE } from "./controller-core.ts";
-import { decideSlot, isActiveSlot, isStaleAbandonable, nextRevision, type PoolConfig, type SlotInfo } from "./session-slots.ts";
+import { decideSlot, isActiveSlot, isStaleAbandonable, nextRevision, TERMINAL_REQUEST_STATES, type PoolConfig, type SlotInfo } from "./session-slots.ts";
 
 export interface SlotRecord {
   sessionId: string | null;
@@ -86,7 +86,7 @@ export type BindResult =
   | { kind: "blocked"; reason: string };
 
 export interface SessionAuditEvent {
-  decision: "slot_abandoned" | "slot_recycled";
+  decision: "slot_abandoned" | "slot_recycled" | "slot_takeover";
   reasoning: string;
 }
 
@@ -166,6 +166,30 @@ function toInfo(slot: string, r: SlotRecord): SlotInfo {
   };
 }
 
+/**
+ * Requests no terminales de OTRAS sesiones sin actividad reciente. Solo informa: nunca reasigna
+ * ni modifica esos slots (la reanudación es una operación aparte, pendiente de spec).
+ */
+function orphanNotice(idx: SessionIndex, sessionId: string, now: number, cfg: PoolConfig): string[] {
+  const orphans = Object.entries(idx.slots)
+    .map(([s, r]) => ({ slot: s, rec: r, info: toInfo(s, r) }))
+    .filter(({ rec, info }) =>
+      !!rec.sessionId &&
+      rec.sessionId !== sessionId &&
+      !rec.quarantined &&
+      !!rec.requestId &&
+      !(TERMINAL_REQUEST_STATES as readonly string[]).includes(rec.state ?? "") &&
+      !isActiveSlot(info, now, cfg));
+  if (orphans.length === 0) return [];
+  const list = orphans
+    .map(({ slot, rec }) => {
+      const idleMin = Math.round((now - Math.max(rec.ownerHeartbeat, rec.lastUsedAt)) / 60_000);
+      return `${slot} (${rec.changeId ?? rec.requestId}, ${rec.state ?? "sin estado"}, sin actividad ${idleMin} min)`;
+    })
+    .join("; ");
+  return [`Hay ${orphans.length} request(s) no terminada(s) en otra sesión sin actividad reciente: ${list}. No se reasignan ni se modifican; su progreso sigue en su slot.`];
+}
+
 function resetSlotFile(opencodeDir: string, slot: string, previousRevision: number): void {
   const state = { ...structuredClone(DEFAULT_STATE), revision: nextRevision(previousRevision) };
   writeAtomic(slotPath(opencodeDir, slot), JSON.stringify(state, null, 2));
@@ -238,6 +262,7 @@ export function bindSession(args: {
     if (args.replaceSlot) {
       const target = idx.slots[args.replaceSlot];
       if (!target) return { kind: "blocked", reason: `slot ${args.replaceSlot} no existe` } as BindResult;
+      const previous = { sessionId: target.sessionId, requestId: target.requestId, state: target.state };
       resetSlotFile(opencodeDir, args.replaceSlot, readSlotRevision(opencodeDir, args.replaceSlot));
       if (target.sessionId) {
         idx.replaced = idx.replaced ?? {};
@@ -246,7 +271,16 @@ export function bindSession(args: {
       Object.assign(target, emptyRecord({ sessionId, sessionName: name, assignedAt: now, lastUsedAt: now, ownerHeartbeat: now, overflow: target.overflow }));
       idx.revision += 1;
       writeAtomic(indexPath(opencodeDir), JSON.stringify(idx, null, 2));
-      return { kind: "bound", slot: args.replaceSlot, statePath: slotPath(opencodeDir, args.replaceSlot), notify: [`Slot ${args.replaceSlot} sustituido por confirmación del usuario (slot_takeover).`] };
+      return {
+        kind: "bound",
+        slot: args.replaceSlot,
+        statePath: slotPath(opencodeDir, args.replaceSlot),
+        notify: [`Slot ${args.replaceSlot} sustituido por confirmación del usuario (slot_takeover).`],
+        auditEvents: [{
+          decision: "slot_takeover",
+          reasoning: `slot=${args.replaceSlot} previousSessionId=${previous.sessionId ?? "none"} requestId=${previous.requestId ?? "none"} state=${previous.state ?? "unknown"} newSessionId=${sessionId}`,
+        }],
+      };
     }
 
     const replacedInfo = idx.replaced?.[sessionId];
@@ -345,7 +379,7 @@ export function bindSession(args: {
       kind: "bound",
       slot,
       statePath: slotPath(opencodeDir, slot),
-      notify: [...notify, ...sweepNotify],
+      notify: [...notify, ...sweepNotify, ...orphanNotice(idx, sessionId, now, cfg)],
       auditEvents,
     };
   });
