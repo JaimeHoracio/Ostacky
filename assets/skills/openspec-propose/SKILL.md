@@ -55,7 +55,7 @@ When ready to implement, run /opsx-apply
 
 5. **Create artifacts in sequence until apply-ready**
 
-   Use the **todowrite tool** to track progress through the artifacts.
+   Track progress through the artifacts with `openspec status --change "<name>" --json` (artifact state lives on disk, so it survives compaction). OpenCode V2 has no todo tool; do not call `todowrite`.
 
    Loop through artifacts in dependency order (artifacts with no pending dependencies first):
 

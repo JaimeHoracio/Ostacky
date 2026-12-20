@@ -17,7 +17,7 @@
       "file": "assets/commands/install-stack.md",
       "description": "Instala el stack tecnológico del proyecto (CodeGraph, skills, OpenSpec, Engram, controller plugin). v0.11.8: controller plugin como alma hard-gate, Context7 removido del stack.",
       "version": "0.11.8",
-      "sha256": "dac5b0c1f616a1aca636e87577446e0ba78ccbc68078c64092fb4b15c4b9b385"
+      "sha256": "9092735be54ac33923e30d49bf5b23168e9651cec6acea46e68b1257fff15a65"
     },
     {
       "name": "opsx-sync",
@@ -33,8 +33,8 @@
       "file": "assets/mcp/ostacky-controller/",
       "description": "Máquina de estados persistida con @modelcontextprotocol/server SDK. v0.11.8: 22 tools (incluye set_handoff, get_handoff, clear_handoff, get_available_transitions funcional). Bugfixes: consecutiveFailures real, lastHandoff state, defaultChoice persistido. Robustez: degraded mode automático tras 3 fallos, persistence condicional para Nivel 0, prune de skills obsoletas.",
       "version": "0.11.8",
-      "sha256": "7e0af120fb45d025031f1512bdb6814034b8448c17777472753b97f9217524e2",
-      "sourceSha256": "008c1bcfd58492fa7f4ae7408768a280b71d8192d4bea3fb421034e545bb08e9"
+      "sha256": "151247275a0be0d9a61c2ef7daff961a64503adc67579af3014eaa6dbffed5a9",
+      "sourceSha256": "0b066bde9ce6d8607dbfeb733e14fedc6b4d0ce25179e060c799c9ad5d355975"
     },
     {
       "name": "openspec",

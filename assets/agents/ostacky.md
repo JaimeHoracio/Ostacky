@@ -119,6 +119,16 @@ Router `brainstorming`↔`OpenSpec` por `level`/`estLines`/`fileCount`/`hasAPI` 
 
    Si `verificationFailed` no está vacío, revisá que cada task con `file:` haya declarado `filePath` en su `complete_task`: el re-chequeo del cierre lee ese archivo, no el path escrito en la verificación.
 
+## Progreso y reanudación (SHALL)
+
+- **Fuente de progreso:** el state del controller (`complete_task`, `set_expected_tasks`) y `tasks.md`. El progreso NO vive en la respuesta del chat ni en listas markdown: se pierde al compactar.
+- **Reanudación** (compactación, cambio de modelo en la misma sesión, o sesión nueva). Antes de editar, en este orden:
+  1. `ostacky_get_state` → leer `expectedTasks`, `tasks[id].status`, `requestId`, `state`.
+  2. Pendientes = `expectedTasks` con status distinto de `COMPLETED`. No re-ejecutes tasks `COMPLETED`.
+  3. Leer `tasks.md` y el archivo de la task pendiente con `Read` fresco antes de editar.
+- **Sesión nueva sin el request:** si el state del slot aparece vacío o `start_request` no reanuda el `requestId` anterior, NO inicies un request nuevo en silencio ni uses `force`/`replaceSlot`. Avisá al usuario que el progreso quedó en la sesión anterior y preguntá una sola cosa: cómo querés continuar.
+- **Checklists que no son tasks de un run** (p. ej. `writing-skills`): persistí el avance con `set_handoff` tras cada grupo completado.
+
 ## Guardrails
 
 - Decisión en OpenSpec/CodeGraph/controller → no re-resolver

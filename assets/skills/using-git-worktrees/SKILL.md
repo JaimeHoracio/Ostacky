@@ -62,10 +62,11 @@ git check-ignore -q .worktrees 2>/dev/null || git check-ignore -q worktrees 2>/d
 
 **If NOT ignored:**
 
-Per Jesse's rule "Fix broken things immediately":
-1. Add appropriate line to .gitignore
-2. Commit the change
-3. Proceed with worktree creation
+1. Add the appropriate line to `.gitignore` (edit only; do NOT stage or commit it).
+2. Ask the user in natural language whether to commit that change now or leave it for them to commit. Do NOT commit on your own, even if the repo has a history. Wait for the answer.
+3. Proceed with worktree creation only after the user answers.
+
+**If the repo has no base commit (unborn `HEAD`) or has staged changes:** `git worktree add -b` needs a commit to start from. Do NOT create a commit and do NOT touch the staged index. Report the state and ask the user whether to (a) commit a base themselves, (b) authorize a base commit by you, or (c) implement directly in the current checkout.
 
 **Why critical:** Prevents accidentally committing worktree contents to repository.
 

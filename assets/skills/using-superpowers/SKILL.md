@@ -49,7 +49,7 @@ digraph skill_flow {
     "Invoke skill tool" [shape=box];
     "Announce: 'Using [skill] to [purpose]'" [shape=box];
     "Has checklist?" [shape=diamond];
-    "Create todowrite todo per item" [shape=box];
+    "Register items: run tasks via set_expected_tasks, other checklists via set_handoff" [shape=box];
     "Follow skill exactly" [shape=box];
     "Respond (including clarifications)" [shape=doublecircle];
 
@@ -63,9 +63,9 @@ digraph skill_flow {
     "Might any skill apply?" -> "Respond (including clarifications)" [label="definitely not"];
     "Invoke skill tool" -> "Announce: 'Using [skill] to [purpose]'";
     "Announce: 'Using [skill] to [purpose]'" -> "Has checklist?";
-    "Has checklist?" -> "Create todowrite todo per item" [label="yes"];
+    "Has checklist?" -> "Register items: run tasks via set_expected_tasks, other checklists via set_handoff" [label="yes"];
     "Has checklist?" -> "Follow skill exactly" [label="no"];
-    "Create todowrite todo per item" -> "Follow skill exactly";
+    "Register items: run tasks via set_expected_tasks, other checklists via set_handoff" -> "Follow skill exactly";
 }
 ```
 
