@@ -127,7 +127,7 @@ Para cada fase de `tasks.md`, evaluar intra-fase:
 > **Nota 6.1:** `expectedTaskIds` es **obligatorio** cuando `taskCount>0` — el controller lo exige y rechaza snapshot sin él (excepto `early-exit` con `taskCount<=2` y `codegraphUsed:[]` que es válido sin WARN).
 > Ejemplo early-exit válido: `{"recommendation":"INLINE","reasons":["Cambio pequeño"],"codegraphUsed":[],"taskCount":2,"expectedTaskIds":["T1","T2"],"globalRuleTriggered":"early-exit"}`
 
-**Output para el usuario (mostrar en lenguaje natural):**
+**Contenido para el gate único de autorización (integrarlo en el mismo mensaje; no emitir una pregunta o gate aparte):**
 
 ```markdown
 ## Análisis de modo de ejecución
@@ -174,7 +174,7 @@ Para cada fase de `tasks.md`, evaluar intra-fase:
 | `expectedTaskIds` | **Obligatorio** cuando `taskCount>0` — gate del controller |
 | `taskCount` | Total tasks, debe coincidir con `expectedTaskIds.length` |
 
-**⚠️ Este skill provee ANÁLISIS, no autorización. Gate ANTES de persistir:** SHALL correr **en memoria primero**, derivar snapshot y **mostrar al usuario** `"Recomendación: INLINE/SUBAGENT por [razón], ~X líneas, clusters [...] ¿Procedo con este plan?"` y esperar. Solo si responde sí → `record_execution_analysis({snapshot, reuseDiscovery:true})` → `EXECUTION_DECISION_PENDING` → `consume_execution_decision`. Si responde no → `block({reason:"usuario rechazó plan"})` sin persistir. Si re-llamó `codegraph_explore` pudiendo reusar → `WARN:redundant_codegraph_call`.
+**⚠️ Este skill provee ANÁLISIS, no autorización.** SHALL correr **en memoria primero**, derivar el snapshot y entregar al orquestador la recomendación, fundamentos, clusters y estimación. Esta skill **no SHALL solicitar una aprobación independiente** ni emitir `¿Procedo con este plan?`: `assets/agents/ostacky.md` integra este análisis en el gate único. Para `DIRECT`, ese gate reúne ruta, modo y alcance; si el usuario elige `SPEC`, su respuesta autoriza solo especificar y el modo se presenta en el gate final cuando existan specs/tasks. Solo después de que el usuario autorice la implementación → `record_execution_analysis({snapshot, reuseDiscovery:true})` → `EXECUTION_DECISION_PENDING` → `consume_execution_decision`, sin volver a preguntar. Si rechaza la implementación sin elegir otra ruta, no persistir ni ejecutar el plan. Si se re-llama `codegraph_explore` pudiendo reusar → `WARN:redundant_codegraph_call`.
 
 **Recovery de snapshot incompleto (fix-execution-analysis-validation + bugfix 2026-09-18):** Si `record_execution_analysis` retorna `{error:"Snapshot missing ...", retryAllowed:true, suggestion}` (ya sea por `recommendation/reasons` **o** por `expectedTaskIds/taskIds` cuando `taskCount>0`), NO hacer `block` ni `abandon`. Corregir snapshot añadiendo el campo faltante y **reintentar el mismo `executionDecisionId`** — permanece en `EXECUTION_ANALYSIS` y el retry avanza. El controller también normaliza aliases (`mode`→`recommendation`, `reason`→`reasons`, JSON string) y considera `reasons:[]` como missing. Si `state.degraded==true` o `taskCount<=2` el controller defaultea a `INLINE` con `WARN:snapshot_defaulted` y ya transiciona; no reintentar. Verificar con `grep "retryAllowed" assets/mcp/ostacky-controller/index.js`. Snapshot válido (con `recommendation`, `reasons` y `expectedTaskIds`) **nunca** debe disparar `BLOCKED` ni requerir degraded.
 
