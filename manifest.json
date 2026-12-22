@@ -8,7 +8,7 @@
       "file": "assets/agents/ostacky.md",
       "description": "Orquestador con recuperación automática (nunca se congela), ruteo por nivel de impacto, controller MCP con SDK oficial, edición segura con fallback inline, y delegación en OpenSpec + Superpowers. v0.11.8: prune de skills obsoletas, lastHandoff, getAvailableTransitions, consecutiveFailures real, mem_session_summary automático al cierre.",
       "version": "0.11.8",
-      "sha256": "daa290cf3a9bda2892ee2805b9710c9502b64ca1e621660b113b0216bb091c70"
+      "sha256": "8c0ce0102bdaacde7a091b12b27d6551d7d570ff6787001a89f70e412e252dbd"
     }
   ],
   "commands": [
@@ -157,6 +157,13 @@
       "description": "Skill de degradación graceful cuando múltiples tools están indisponibles",
       "version": "0.11.8",
       "sha256": "363449bd9e6f800a0a3168667cf78f767fb105d86e4a4adadcc649d418139303"
+    },
+    {
+      "name": "ostacky-modern-web-guidance",
+      "file": "assets/skills/ostacky-modern-web-guidance/SKILL.md",
+      "description": "Guía web moderna gestionada por Ostacky, cargada explícitamente para tareas de UI client-side",
+      "version": "0.11.8",
+      "sha256": "a182532e1b71fdf79c52b92e67bfeb7851ca2031f8ee9404530121ae12cfdd8f"
     }
   ]
 }
