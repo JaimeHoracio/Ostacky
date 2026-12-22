@@ -8,7 +8,7 @@
       "file": "assets/agents/ostacky.md",
       "description": "Orquestador con recuperación automática (nunca se congela), ruteo por nivel de impacto, controller MCP con SDK oficial, edición segura con fallback inline, y delegación en OpenSpec + Superpowers. v0.11.8: prune de skills obsoletas, lastHandoff, getAvailableTransitions, consecutiveFailures real, mem_session_summary automático al cierre.",
       "version": "0.11.8",
-      "sha256": "2b84e9afc5cd0cab80dc9ce76cc7e4262b3dbbca4e9502cd5dfa9f534eec2015"
+      "sha256": "daa290cf3a9bda2892ee2805b9710c9502b64ca1e621660b113b0216bb091c70"
     }
   ],
   "commands": [
@@ -58,7 +58,7 @@
       "file": "assets/skills/execution-mode-evaluation/SKILL.md",
       "description": "Skill de análisis de modo de ejecución — output reconciliado con controller snapshot contract (recommendation field)",
       "version": "0.11.8",
-      "sha256": "ec84b71ad8b2caaaa5359daaaad929547d0f36fe3d12b779b164a5bfa3048a04"
+      "sha256": "0047da11fe509f332d10b7de08dbeedadbfd0b13d9f3ba05078d85a10dbd4610"
     },
     {
       "name": "tdd",
