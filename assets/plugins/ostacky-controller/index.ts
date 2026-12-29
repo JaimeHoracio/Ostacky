@@ -26,6 +26,7 @@ import { classifyIntent } from "./tiered.ts"
 import { detectAvailability, degradedNotice, UNKNOWN_AVAILABILITY, UNKNOWN_BLOCK_LIMIT, type Availability } from "./availability.ts"
 import {
   checkBinding, readIndex, slotPath as slotFilePath, handoffFallbackPath,
+  renameWithRetry,
 } from "./session-store.ts"
 import { STATES, TRANSITIONS, DEFAULT_STATE, normalizeTestCommand, isMaskedExitCommand } from "./controller-core.ts"
 
@@ -602,7 +603,7 @@ export function persistState(directory: string, state: any, ownedKeys?: string[]
     const tmp = p + ".tmp." + process.pid + "." + ++persistSeq
     try {
       writeFileSync(tmp, serialized, "utf-8")
-      renameSync(tmp, p)
+      renameWithRetry(tmp, p)
       try { renameSync(p + ".backup", p + ".backup.1") } catch {}
       try { renameSync(p + ".backup.1", p + ".backup.2") } catch {}
       try {
@@ -705,6 +706,15 @@ export function codegraphDegradedTtlMs(env: Record<string, string | undefined> =
  */
 export function marksCodegraphFailure(toolName: string, status: unknown): boolean {
   return toolName.includes("codegraph_explore") && (status === "error" || status === "failed" || status === "timeout")
+}
+
+/** ¿Las reglas del agente deniegan la acción? Gana la última regla general (`resource: "*"`) que la nombra. */
+export function deniesAction(rules: unknown, action: string): boolean {
+  if (!Array.isArray(rules)) return false
+  const matches = (pattern: string) =>
+    new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`).test(action)
+  const last = rules.filter((r: any) => r?.resource === "*" && typeof r.action === "string" && matches(r.action)).pop() as any
+  return last?.effect === "deny"
 }
 
 /** Fallo o timeout de una tool de Engram (discovery-order capa 3). */
@@ -1134,6 +1144,26 @@ function extractPathsFromPatch(patchText: string): string[] {
   return [...new Set(paths)]
 }
 
+/**
+ * ¿El script de `execute` puede correr con una decisión pendiente? Exige una llamada
+ * `tools.…()` a una herramienta permitida y nada de `fetch`, que no pasa por los hooks.
+ * Las llamadas anidadas vuelven a pasar por el gate una por una.
+ */
+export function isPendingSafeScript(code: string, permitted: string[]): boolean {
+  const withoutComments = code.replace(
+    /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+    (_match, literal) => literal ?? " ",
+  )
+  if (/\bfetch\b/.test(withoutComments)) return false
+  // Sin el contenido de los strings (salvo las claves `["…"]`): un nombre citado no es una llamada.
+  const calls = withoutComments.replace(
+    /(\[\s*)?("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)/g,
+    (match, bracket) => (bracket ? match : '""'),
+  )
+  const call = /\btools(?:\s*\.\s*[\w$]+|\s*\[\s*["'][^"'\n]+["']\s*\])+\s*\(/g
+  return (calls.match(call) ?? []).some((found) => permitted.some((name) => found.includes(name)))
+}
+
 // ─── Plugin ──────────────────────────────────────────────────────────────────
 
 // Objeto literal directo (ver nota en imports): el server V2 acepta
@@ -1197,13 +1227,44 @@ export default {
     }
     const codegraphPresent = (): boolean =>
       availability.codegraph === "available" || (availability.codegraph === "unknown" && isCodegraphAvailable(directory))
+    // Sesiones cuyo agente (p.ej. `explore`) no tiene permiso para CodeGraph: exigirle
+    // discovery lo dejaba sin poder leer código.
+    const sessionsWithoutCodegraph = new Set<string>()
+    const CODE_READ_TOOLS = new Set(["read", "grep", "glob", "read_mcp_resource", "shell"])
+    const agentDeniesExplore = async (agentID: string): Promise<boolean> => {
+      try {
+        const info: any = await (ctx as any).agent.get({ agentID })
+        return deniesAction((info?.data ?? info)?.permissions, "codegraph_codegraph_explore")
+      } catch {
+        return false
+      }
+    }
     const codegraphMayBlock = (sid: string): boolean =>
-      availability.codegraph === "available" || codegraphMode() === "strict" || spendUnknownBlock(sid, "codegraph")
+      !sessionsWithoutCodegraph.has(sid) &&
+      (availability.codegraph === "available" || codegraphMode() === "strict" || spendUnknownBlock(sid, "codegraph"))
     // controller-bundle-freshness-gate: hint de skew una sola vez por sesión.
     const bundleSkewWarned = new Set<string>()
     // Fingerprint vivo capturado por sesión ("": el proceso cargado no lo expone = bundle viejo).
     const loadedFingerprintBySession = new Map<string, string>()
-    const discoveryAudit = (sid: string, decision: string, reasoning: string): void => {
+    // Un subagente escribe sobre el state de la sesión raíz: es la que llama complete_task.
+    const stateOwnerBySession = new Map<string, string>()
+    const resolveStateOwner = async (sessionId: string): Promise<string> => {
+      let owner = sessionId
+      try {
+        for (let depth = 0; depth < 5; depth++) {
+          const info: any = await (ctx.session as any).get({ sessionID: owner })
+          const parent = info?.parentID ?? info?.data?.parentID
+          if (!parent) break
+          owner = parent
+        }
+      } catch {
+        return sessionId
+      }
+      stateOwnerBySession.set(sessionId, owner)
+      return owner
+    }
+    const discoveryAudit = (session: string, decision: string, reasoning: string): void => {
+      const sid = stateOwnerBySession.get(session) ?? session
       try {
         const st = readState(directory, sid)
         if (!st) return
@@ -1353,14 +1414,14 @@ export default {
     })
 
     // ── Hard gates before any tool ──
-    await ctx.tool.hook("execute.before", (event) => {
+    const gate = (event: any, stateId: string): void => {
       const tool: string = event.tool as string
       const args: any = (event.input ?? {}) as any
       const sessionId: string = (event.sessionID ?? "default") as string
 
       // ── 0) Trivial greeting blocks for expensive tools (SKIP, not BLOCKED) ──
       const isTrivialSession = trivialBySession.get(sessionId) ?? false
-      const stateForTrivial = readState(directory, sessionId)
+      const stateForTrivial = readState(directory, stateId)
       if (isTrivialSession && stateForTrivial?.state === "DONE") {
         const blockedForTrivial = [
           "engram_mem_context", "mem_context",
@@ -1374,11 +1435,11 @@ export default {
 
       // ── 1) PENDING hard gate (0 tokens) ──
       checkCount++
-      const freshState = readState(directory, sessionId)
+      const freshState = readState(directory, stateId)
       const controllerState = availability.controller === "missing" ? null : freshState
       const pendingStates = ["ROUTE_DECISION_PENDING", "EXECUTION_DECISION_PENDING", "CLARIFICATION_PENDING"]
       // multisession-ownership-guard: el PENDING de OTRA sesión no congela esta sesión.
-      const foreignPendingOwner = !!freshState && isForeignPendingOwner(freshState, sessionId)
+      const foreignPendingOwner = !!freshState && isForeignPendingOwner(freshState, stateId)
       if (controllerState && pendingStates.includes(controllerState.state) && !foreignPendingOwner) {
         // cache ALLOW per revision, BLOCKED never cached
         if (lastCheck && freshState.revision === lastCheck.revision && checkCount % 5 !== 0 && lastCheck.result === "ALLOW") {
@@ -1393,11 +1454,9 @@ export default {
           const isControllerTool = tool.startsWith("ostacky-controller_") || tool.startsWith("ostacky_") || allowed.some(t => tool.includes(t)) || observable.some(t => tool.includes(t))
           // Code Mode deadlock fix: `execute` es wrapper cuyo outer siempre es "execute" — inspeccionar intent interno
           const codeStr = typeof (args as any)?.code === "string" ? (args as any).code : typeof (args as any)?.input === "string" ? (args as any).input : ""
-          const isExecuteWithAllowed = tool === "execute" && codeStr && allowed.some(t => codeStr.includes(t))
-          // Observabilidad via execute wrapper: get_state/get_audit para obtener decisionId no deben bloquearse en PENDING
-          const isExecuteWithObservable = tool === "execute" && codeStr && observable.some(t => codeStr.includes(t))
-          if (!isControllerTool && !isExecuteWithAllowed && !isExecuteWithObservable) {
-            throw new Error(`BLOCKED: call consume_* first — controller is in ${freshState.state}`)
+          const isPendingSafeExecute = tool === "execute" && !!codeStr && isPendingSafeScript(codeStr, [...allowed, ...observable])
+          if (!isControllerTool && !isPendingSafeExecute) {
+            throw new Error(`BLOCKED: call consume_* first — controller is in ${freshState.state} (en execute: llamá la tool del Controller con tools.…() directamente y sin fetch)`)
           }
         }
       } else if (freshState) {
@@ -1414,11 +1473,11 @@ export default {
         const shouldAudit = !hasEngramHit && !isTrivialForEngram && stateForEngram && ["DISCOVERY", "ROUTE_DECISION_PENDING", "SPECIFICATION", "INTERPRETATION_PENDING"].includes(stateForEngram.state)
         if (shouldAudit) {
           try {
-            const st = readState(directory, sessionId)
+            const st = readState(directory, stateId)
             if (st) {
               st.engramBypassCount = (st.engramBypassCount || 0) + 1
               // no persist cada vez si es muy frecuente: single-writer ya persiste en after, pero acá persistimos directo para auditoría
-              persistState(directory, st, ["engramBypassCount"], sessionId)
+              persistState(directory, st, ["engramBypassCount"], stateId)
             }
           } catch {}
         }
@@ -1427,7 +1486,7 @@ export default {
       // ── 1.5) Router determinista: openspec-propose bloquea si 1+ no-downgradeable sin Alternatives ──
       const isOpenspecPropose = tool.includes("openspec") && (tool.includes("propose") || args?.filePath?.includes("openspec/changes") || args?.path?.includes("openspec/changes"))
       if (isOpenspecPropose && availability.controller !== "missing") {
-        const s = readState(directory, sessionId)
+        const s = readState(directory, stateId)
         if (s?.level === "1+" && s?._routerNeedsAlternatives) {
           // check if design.md has Alternatives
           try {
@@ -1469,7 +1528,8 @@ export default {
       }
       // Capa 3: edición 1+ exige mem_search exitoso cuando Engram responde.
       if (isEditTool && engramRelevantNow && availability.engram !== "missing" && shouldBlockEngramEdit({
-        level: (controllerState as any)?.level ?? null,
+        // El mem_search lo hace el orquestador: no se le exige otra vez al subagente.
+        level: stateId === sessionId ? (controllerState as any)?.level ?? null : null,
         searchedInRequest: engramSearchByRequest.get(sessionId) === true,
         downSince: engramDownBySession.get(sessionId) ?? null,
         now: Date.now(),
@@ -1556,10 +1616,10 @@ export default {
           // Métrica de evasión real (misma convención que engramBypassCount:648):
           // cuántas lecturas de código saltaron el gate sin explore completado.
           try {
-            const st = readState(directory, sessionId)
+            const st = readState(directory, stateId)
             if (st) {
               st.codeReadBlockedCount = (st.codeReadBlockedCount || 0) + 1
-              persistState(directory, st, ["codeReadBlockedCount"], sessionId)
+              persistState(directory, st, ["codeReadBlockedCount"], stateId)
             }
           } catch {}
           if (isDiscoverySearch && searchReason !== null) {
@@ -1595,7 +1655,7 @@ export default {
           if (hasSensitivePattern || sensitivePaths.length > 0) {
             if (sensitivePaths.length > 0) {
               for (const p of sensitivePaths) {
-                const s = readState(directory, sessionId)
+                const s = readState(directory, stateId)
                 const candidates = [p, resolve(directory, p), join(directory, p)]
                 const allowed = candidates.some((c) => s?.allowedFiles?.[c] || s?.allowedFiles?.[p])
                 const baseAllowed = s?.allowedFiles?.[p] || s?.allowedFiles?.[basename(p)] || s?.allowedFiles?.[resolve(directory, p)]
@@ -1606,7 +1666,7 @@ export default {
                 }
               }
             } else if (hasSensitivePattern) {
-              const s = readState(directory, sessionId)
+              const s = readState(directory, stateId)
               const hasAllowed = Object.keys(s?.allowedFiles || {}).some((k) => isSensitive(k, patterns))
               if (!hasAllowed) throw new Error(`BLOCKED: shell contiene acceso sensible (.env). Llamá check_file_access con reason antes.`)
             }
@@ -1685,7 +1745,7 @@ export default {
         }
       }
       if (filePath && isSensitive(filePath, patterns)) {
-        const s = readState(directory, sessionId)
+        const s = readState(directory, stateId)
         const allowed = s?.allowedFiles?.[filePath] || s?.allowedFiles?.[resolve(directory, filePath)] || s?.allowedFiles?.[basename(filePath)]
         if (!allowed) {
           const denied = s?.deniedFiles?.[filePath] || s?.deniedFiles?.[basename(filePath)]
@@ -1697,7 +1757,7 @@ export default {
       if (tool === "patch" && typeof args?.patchText === "string" && args.patchText) {
         for (const patchPath of extractPathsFromPatch(args.patchText)) {
           if (!patchPath || !isSensitive(patchPath, patterns)) continue
-          const s = readState(directory, sessionId)
+          const s = readState(directory, stateId)
           const allowed = s?.allowedFiles?.[patchPath] || s?.allowedFiles?.[resolve(directory, patchPath)] || s?.allowedFiles?.[basename(patchPath)]
           if (!allowed) {
             const denied = s?.deniedFiles?.[patchPath] || s?.deniedFiles?.[basename(patchPath)]
@@ -1715,7 +1775,7 @@ export default {
           if (!isPathInsideProject(p, directory)) throw new Error(`BLOCKED: path outside project: ${p}`)
         }
         try {
-          const st = readState(directory, sessionId)
+          const st = readState(directory, stateId)
           if (st && patched.length > 0) {
             const byFile: Record<string, any> = { ...((st as any).lastValidated?.byFile ?? {}) }
             for (const p of patched) {
@@ -1724,7 +1784,7 @@ export default {
               byFile[p] = entry
               ;(st as any).lastValidated = { byFile, filePath: p, ...entry }
             }
-            persistState(directory, st, ["lastValidated"], sessionId)
+            persistState(directory, st, ["lastValidated"], stateId)
           }
         } catch {}
       }
@@ -1745,15 +1805,15 @@ export default {
           if (oldString.startsWith("hash:")) {
             const claimed = oldString.slice(5)
             const currentFp = fastFingerprint(resolve(directory, targetPath))
-            const s = readState(directory, sessionId)
+            const s = readState(directory, stateId)
             const last: any = s?.lastValidated
             const lastEntry = last?.byFile?.[targetPath] || (last?.filePath === targetPath ? last : null)
             if (claimed !== currentFp || (lastEntry && lastEntry.hash !== currentFp)) {
               // mark stale attempt
               try {
-                const st = readState(directory, sessionId) || { ...DEFAULT_STATE }
+                const st = readState(directory, stateId) || { ...DEFAULT_STATE }
                 st.staleContentAttempts = (st.staleContentAttempts || 0) + 1
-                persistState(directory, st, ["staleContentAttempts"], sessionId)
+                persistState(directory, st, ["staleContentAttempts"], stateId)
               } catch {}
               throw new Error(`CONFLICT: stale fingerprint for ${targetPath}`)
             }
@@ -1792,7 +1852,7 @@ export default {
           }
           // Record lastValidated per-file for future hash checks (fix-new-file-gate: mapa + fallback legacy)
           try {
-            const st = readState(directory, sessionId)
+            const st = readState(directory, stateId)
             if (st) {
               const fp = fastFingerprint(resolve(directory, targetPath))
               const prev: any = (st as any).lastValidated
@@ -1817,17 +1877,35 @@ export default {
               // (implementation_complete) se bloqueaba.
               // `["lastValidated"]` = se escribe SOLO esa clave sobre el estado
               // fresco que se re-lee bajo el lock compartido con el MCP.
-              persistState(directory, st, ["lastValidated"], sessionId)
+              persistState(directory, st, ["lastValidated"], stateId)
             }
           } catch {}
         }
       }
+    }
+
+    await ctx.tool.hook("execute.before", (event) => {
+      const sessionId: string = (event.sessionID ?? "default") as string
+      const run = () => {
+        const known = stateOwnerBySession.get(sessionId)
+        const get = (ctx.session as any)?.get
+        if (known || !get || process.env.OSTACKY_SESSION_SLOTS === "off") return gate(event, known ?? sessionId)
+        return resolveStateOwner(sessionId).then((owner) => gate(event, owner))
+      }
+      const agentId = (event as any).agent
+      if (!CODE_READ_TOOLS.has(event.tool as string) || !agentId || !(ctx as any).agent?.get) return run()
+      return agentDeniesExplore(agentId).then((denied) => {
+        if (denied) sessionsWithoutCodegraph.add(sessionId)
+        else sessionsWithoutCodegraph.delete(sessionId)
+        return run()
+      })
     })
 
     await ctx.tool.hook("execute.after", (event) => {
       // Track discovery hit to allow subsequent Reads
       const tool: string = event.tool as string
       const sessionId: string = (event.sessionID ?? "default") as string
+      const stateId = stateOwnerBySession.get(sessionId) ?? sessionId
       // (fix-codegraph-gate) Evidencia REAL de discovery: un `codegraph_explore` completado en ESTE
       // request abre el gate de lecturas de código (el hook "prompt" invalida el hit en cada
       // prompt no-trivial). Se marca aunque el resultado venga vacío, a propósito:
@@ -1864,10 +1942,10 @@ export default {
         const reason = exploreNotIndexed ? "proyecto no indexado" : `${tool} status=${String(event.status)}`
         discoveryAudit(sessionId, "codegraph_degraded", reason)
         try {
-          const st = readState(directory, sessionId)
+          const st = readState(directory, stateId)
           if (st) {
             st.codegraphDegradedCount = (st.codegraphDegradedCount || 0) + 1
-            persistState(directory, st, ["codegraphDegradedCount"], sessionId)
+            persistState(directory, st, ["codegraphDegradedCount"], stateId)
           }
         } catch {}
         try { console.warn(`[ostacky] codegraph_degraded: ${reason}; lectura de código sin gate hasta TTL`) } catch {}
@@ -1925,7 +2003,7 @@ export default {
         const mutating =
           (isMutatingTool(tool) && event.status === "completed") ||
           (!!ev && ev.exit === 0 && isShellMutation(ev.cmd))
-        const declaredTests = testVerifyCommands(readState(directory, sessionId))
+        const declaredTests = testVerifyCommands(readState(directory, stateId))
         const normalizedCmd = ev ? normalizeTestCommand(ev.cmd) : ""
         const isTestRun =
           !!ev &&
@@ -1953,7 +2031,7 @@ export default {
             discoveryTextByRequest.delete(sessionId)
             discoveryEmptyByRequest.delete(sessionId)
           }
-          const s = readState(directory, sessionId)
+          const s = readState(directory, stateId)
           if (s) {
             const owned: string[] = []
             if (ev && isTestRun) {
@@ -1970,20 +2048,20 @@ export default {
               ;(s as any).lastMutationTs = Date.now()
               owned.push("lastMutationTs")
             }
-            if (owned.length > 0) persistState(directory, s, owned, sessionId)
+            if (owned.length > 0) persistState(directory, s, owned, stateId)
           }
         }
       } catch {}
       // Heartbeat: single-writer — plugin memo, no persist cada tool (D10)
       try {
-        const s = readState(directory, sessionId)
+        const s = readState(directory, stateId)
         if (s) {
           const now = Date.now()
           // Single-writer: solo persiste si OSTACKY_PLUGIN_PERSIST=1 o idle>30s o state cambió
           const shouldPersist = process.env.OSTACKY_PLUGIN_PERSIST === "1" || (now - (s.lastHeartbeat || 0) > 30000)
           if (shouldPersist) {
             s.lastHeartbeat = now
-            try { persistState(directory, s, ["lastHeartbeat"], sessionId) } catch {}
+            try { persistState(directory, s, ["lastHeartbeat"], stateId) } catch {}
           }
         }
       } catch {}
@@ -2091,6 +2169,7 @@ export default {
           const sid = event.data.sessionID as string
           if (sid) {
             trivialBySession.delete(sid)
+            stateOwnerBySession.delete(sid)
             sessionQuestionBySession.delete(sid)
             discoveryHitByRequest.delete(sid)
             staleReadAllowedByRequest.delete(sid)

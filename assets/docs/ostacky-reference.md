@@ -75,7 +75,9 @@ Cubre `read`/`grep`/`glob`/`read_mcp_resource` y **`shell`** cuando el comando r
 
 **No es un sandbox.** Bypass residual por diseño: `git show`, `python -c`, `node -e`, `find -exec`, `xargs`, `base64`. El objetivo es quitar el bypass casual (`cat src/x.ts`, incluida su variante `cat src/x.ts 2>&1`), no probar imposibilidad.
 
-`execute` (Code Mode) **no** se gatea: su catálogo no expone `read`/`grep`/`shell` ni filesystem. Si una versión futura lo expone, el gate debe extenderse.
+`execute` (Code Mode) **no** se gatea por el gate de código: su catálogo no expone `read`/`grep`/`shell` ni filesystem, y las tools anidadas pasan por los hooks una por una. `fetch` no pasa por ningún hook: desde OpenCode 2.7.0 alcanza la API `opencode:///` (incluido `/api/vcs/diff`, que devuelve contenido de archivos), así que el agente Ostacky la deniega con la permission `opencode_api` (no alcanza a los subagentes, que usan sus propios permisos). Con una decisión pendiente, `execute` solo pasa si llama `tools.…()` del Controller y no usa `fetch` (`isPendingSafeScript`, heurística de texto). Si una versión futura expone filesystem, el gate debe extenderse.
+
+**Subagentes:** una sesión hija lee y escribe el state de la sesión raíz (`ctx.session.get` → `parentID`), para que sus ediciones y corridas de test valgan en el `complete_task` del orquestador.
 
 **Evidencia válida de discovery:** únicamente un `codegraph_codegraph_explore` COMPLETADO en esta sesión (`discoveryHitByRequest`, memo limpiado con `session.deleted`). No hay fallback a cache en disco (el legado `getDiscoveryCacheHit` se retiró con discovery-cache).
 

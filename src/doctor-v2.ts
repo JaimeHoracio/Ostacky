@@ -243,6 +243,11 @@ export function checkDoctorV2(projectRoot: string): string[] {
         const bin = cmd[0] as string;
         const ok = isAbsolute(bin) ? existsSync(bin) : lookupOnPath(bin) !== null;
         if (!ok) lines.push(`⚠️ mcp.servers.${name} command no existe (${bin}) — ¿proyecto movido? re-corré install`);
+        // El ejecutable puede ser node o cmd.exe: el script que recibe también tiene que estar.
+        for (const arg of cmd.slice(1)) {
+          if (typeof arg !== "string" || !isAbsolute(arg) || !/\.(m?js|cjs|ts|exe|cmd|bat|ps1|sh|py)$/i.test(arg)) continue;
+          if (!existsSync(arg)) lines.push(`⚠️ mcp.servers.${name} script no existe (${arg}) — re-corré install`);
+        }
       }
     } else {
       if (typeof e.url !== "string" || !/^https?:\/\//.test(e.url)) {

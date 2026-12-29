@@ -114,10 +114,22 @@ export function readIndex(opencodeDir: string): SessionIndex {
   return emptyIndex();
 }
 
+/** En Windows el rename falla con EPERM/EACCES/EBUSY si otro proceso tiene el destino abierto: se reintenta. */
+export function renameWithRetry(from: string, to: string, rename: (from: string, to: string) => void = renameSync): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return rename(from, to);
+    } catch (err: any) {
+      if (attempt >= 5 || !["EPERM", "EACCES", "EBUSY"].includes(err?.code)) throw err;
+      sleepSync(20 * 2 ** attempt);
+    }
+  }
+}
+
 function writeAtomic(path: string, content: string): void {
   const tmp = `${path}.tmp.${process.pid}.${Date.now()}`;
   writeFileSync(tmp, content, "utf-8");
-  renameSync(tmp, path);
+  renameWithRetry(tmp, path);
 }
 
 function sleepSync(ms: number): void {

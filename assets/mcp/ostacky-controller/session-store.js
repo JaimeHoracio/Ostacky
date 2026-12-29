@@ -56,10 +56,21 @@ export function readIndex(opencodeDir) {
   } catch {}
   return emptyIndex();
 }
+export function renameWithRetry(from, to, rename = renameSync) {
+  for (let attempt = 0;; attempt++) {
+    try {
+      return rename(from, to);
+    } catch (err) {
+      if (attempt >= 5 || !["EPERM", "EACCES", "EBUSY"].includes(err?.code))
+        throw err;
+      sleepSync(20 * 2 ** attempt);
+    }
+  }
+}
 function writeAtomic(path, content) {
   const tmp = `${path}.tmp.${process.pid}.${Date.now()}`;
   writeFileSync(tmp, content, "utf-8");
-  renameSync(tmp, path);
+  renameWithRetry(tmp, path);
 }
 function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);

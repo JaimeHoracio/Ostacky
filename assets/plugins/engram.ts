@@ -318,15 +318,47 @@ export default {
       // Manifest doesn't exist or binary not found — silently skip
     }
 
+    // Passive capture de subagentes: en OpenCode 2.7 corren en segundo plano y el
+    // resultado de la tool `subagent` es sólo el aviso de lanzamiento. La respuesta
+    // final está en los eventos de la sesión hija.
+    const childParent = new Map<string, string>()
+    const childAnswer = new Map<string, string>()
+
+    async function captureSubagent(childId: string): Promise<void> {
+      const parentId = childParent.get(childId)
+      const text = childAnswer.get(childId) ?? ""
+      childAnswer.delete(childId)
+      if (!parentId || text.length <= 50) return
+      await ensureSession(parentId)
+      await engramFetch("/observations/passive", {
+        method: "POST",
+        body: {
+          session_id: parentId,
+          content: stripPrivateTags(text),
+          project,
+          source: "task-complete",
+        },
+      })
+    }
+
     // ─── Event subscription (session lifecycle) ──────────────────────
     const eventController = new AbortController()
     void (async () => {
       for await (const event of ctx.event.subscribe({ signal: eventController.signal })) {
+        if (event.type === "session.text.ended") {
+          const data = event.data as { sessionID?: string; text?: string }
+          if (data?.sessionID && data.text && childParent.has(data.sessionID)) childAnswer.set(data.sessionID, data.text)
+        }
+        if (event.type === "session.execution.succeeded") {
+          const sessionId = (event.data as { sessionID?: string })?.sessionID
+          if (sessionId) await captureSubagent(sessionId)
+        }
+
         // --- Session Created ---
         if (event.type === "session.created") {
           // V2: session data is flat under event.data (id/parentID/title),
           // not nested under properties.info like V1.
-          const data = event.data as { sessionID?: string; parentID?: string | null; title?: string }
+          const data = event.data as { sessionID?: string; parentID?: string | null; title?: string; location?: { directory?: string } }
           const sessionId = data?.sessionID
           const parentID = data?.parentID
           const title: string = data?.title ?? ""
@@ -346,6 +378,8 @@ export default {
             // Remember this as a sub-agent session so tool-hook calls
             // to ensureSession() are also suppressed for it.
             subAgentSessions.add(sessionId)
+            const childDir = data?.location?.directory
+            if (parentID && (!childDir || childDir === directory)) childParent.set(sessionId, parentID)
           }
         }
 
@@ -357,6 +391,8 @@ export default {
             toolCounts.delete(sessionId)
             knownSessions.delete(sessionId)
             subAgentSessions.delete(sessionId)
+            childParent.delete(sessionId)
+            childAnswer.delete(sessionId)
             lastNudgeTime.delete(sessionId)
           }
         }
@@ -399,9 +435,6 @@ export default {
     // ─── Tool Execution Hook ─────────────────────────────────────
     // Count tool calls per session (for session end stats).
     // Also ensures the session exists — handles plugin reload / reconnect.
-    // Passive capture: when a subagent tool completes, POST its output to
-    // the passive capture endpoint so the server extracts learnings.
-
     await ctx.tool.hook("execute.after", async (event) => {
       if (ENGRAM_TOOLS.has(event.tool.toLowerCase())) return
 
@@ -410,23 +443,6 @@ export default {
       if (sessionId) {
         await ensureSession(sessionId)
         toolCounts.set(sessionId, (toolCounts.get(sessionId) ?? 0) + 1)
-      }
-
-      // Passive capture: extract learnings from subagent tool output
-      // (V2 tool name is "subagent"; V1 "Task" no longer exists — see v2/docs/tools)
-      if (event.tool === "subagent" && event.status === "completed" && event.result && sessionId) {
-        const text = JSON.stringify(event.result)
-        if (text.length > 50) {
-          await engramFetch("/observations/passive", {
-            method: "POST",
-            body: {
-              session_id: sessionId,
-              content: stripPrivateTags(text),
-              project,
-              source: "task-complete",
-            },
-          })
-        }
       }
     })
 

@@ -28,7 +28,7 @@ import {
 import { dirname, basename, join, resolve, relative } from 'node:path';
 import { writeFile as writeFileAsync, rename as renameAsync, mkdir as mkdirAsync } from 'node:fs/promises';
 import { SENSITIVE_DEFAULT, BASH_SENSITIVE_RE, isSensitive, extractPathsFromBash } from './security.js';
-import { bindSession, checkBinding, recordRequestSummary, noteFileEdit, handoffFallbackPath, isHandoffFallbackFile } from './session-store.js';
+import { bindSession, checkBinding, recordRequestSummary, noteFileEdit, handoffFallbackPath, isHandoffFallbackFile, renameWithRetry } from './session-store.js';
 import { parsePoolConfig, isActiveSlot, parseSessionListTitle } from './session-slots.js';
 import { execFileSync } from 'node:child_process';
 import {
@@ -1375,7 +1375,7 @@ class OstackyController {
             }
             const tmp = this.#statePath + '.tmp.' + process.pid + '.' + ++this.#persistSeq;
             await writeFileAsync(tmp, serialized, 'utf8');
-            await renameAsync(tmp, this.#statePath);
+            renameWithRetry(tmp, this.#statePath);
             // 2.1: backup rotativo 3 niveles best-effort
             try {
                 try {
@@ -4171,7 +4171,7 @@ class OstackyController {
             const serialized = safeJsonStringify(this.#state, true);
             const tmp = this.#statePath + '.tmp.' + process.pid;
             writeFileSync(tmp, serialized, 'utf8');
-            renameSync(tmp, this.#statePath);
+            renameWithRetry(tmp, this.#statePath);
             this.#releaseLock();
         } catch {
             /* shutdown persist is best-effort */
