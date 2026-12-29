@@ -23,6 +23,7 @@ import { homedir } from "node:os"
 import { fileURLToPath } from "node:url"
 import { SENSITIVE_DEFAULT, BASH_SENSITIVE_RE, isSensitive, extractPathsFromBash } from "./security.ts"
 import { classifyIntent } from "./tiered.ts"
+import { detectAvailability, degradedNotice, UNKNOWN_AVAILABILITY, UNKNOWN_BLOCK_LIMIT, type Availability } from "./availability.ts"
 import {
   checkBinding, readIndex, slotPath as slotFilePath, handoffFallbackPath,
 } from "./session-store.ts"
@@ -1121,7 +1122,7 @@ function jsonContent(value: unknown): { content: string } {
 function extractPathsFromPatch(patchText: string): string[] {
   if (!patchText) return []
   const paths: string[] = []
-  const re = /^\*\*\* (?:Add File|Update File|Delete File|Move File):\s*(.+)$/gm
+  const re = /^\*\*\* (?:Add File|Update File|Delete File|Move to):\s*(.+)$/gm
   let m: RegExpExecArray | null
   while ((m = re.exec(patchText)) !== null) {
     const rest = (m[1] ?? "").trim()
@@ -1176,6 +1177,28 @@ export default {
     const engramSearchByRequest = new Map<string, boolean>()
     // Engram caído (D4 capa 3): timestamp del último fallo; vence con OSTACKY_ENGRAM_DEGRADED_TTL_MIN.
     const engramDownBySession = new Map<string, number>()
+    // Qué herramientas están conectadas; se refresca en cada prompt y request al modelo.
+    let availability: Availability = { ...UNKNOWN_AVAILABILITY }
+    // Bloqueos por sesión de herramientas cuya presencia no se pudo confirmar (se reinicia por pedido).
+    const unknownBlocks = new Map<string, number>()
+    const refreshAvailability = async (): Promise<void> => {
+      availability = await detectAvailability(ctx)
+    }
+    /** true mientras quede margen para bloquear por una herramienta no confirmada. */
+    const spendUnknownBlock = (sid: string, tool: "codegraph" | "engram"): boolean => {
+      const key = `${sid}:${tool}`
+      const used = unknownBlocks.get(key) ?? 0
+      if (used >= UNKNOWN_BLOCK_LIMIT) {
+        discoveryAudit(sid, `${tool}_degraded`, `sin confirmar disponibilidad tras ${used} bloqueos; se deja pasar`)
+        return false
+      }
+      unknownBlocks.set(key, used + 1)
+      return true
+    }
+    const codegraphPresent = (): boolean =>
+      availability.codegraph === "available" || (availability.codegraph === "unknown" && isCodegraphAvailable(directory))
+    const codegraphMayBlock = (sid: string): boolean =>
+      availability.codegraph === "available" || codegraphMode() === "strict" || spendUnknownBlock(sid, "codegraph")
     // controller-bundle-freshness-gate: hint de skew una sola vez por sesión.
     const bundleSkewWarned = new Set<string>()
     // Fingerprint vivo capturado por sesión ("": el proceso cargado no lo expone = bundle viejo).
@@ -1242,7 +1265,14 @@ export default {
     }
 
     // ── Tiered: suffix hint on user message (cache-friendly, no system replace) ──
-    await ctx.session.hook("prompt", (event) => {
+    await ctx.session.hook("context", async (event) => {
+      await refreshAvailability()
+      const notice = degradedNotice(availability)
+      if (notice && (!event.agent || event.agent === "ostacky")) event.system.push({ type: "text", text: notice })
+    })
+
+    await ctx.session.hook("prompt", async (event) => {
+      await refreshAvailability()
       const sessionId: string = event.sessionID ?? "default"
       const text = (event.prompt.text ?? "").trim()
       const state = readState(directory)
@@ -1277,6 +1307,8 @@ export default {
         engramSkipAudited.delete(sessionId)
         engramContextByRequest.delete(sessionId)
         engramSearchByRequest.delete(sessionId)
+        unknownBlocks.delete(`${sessionId}:codegraph`)
+        unknownBlocks.delete(`${sessionId}:engram`)
       }
       if (trivial) {
         // Preserve system FULL cacheable, add suffix hint to user prompt text
@@ -1288,11 +1320,11 @@ export default {
         event.prompt.text = (event.prompt.text ?? "") + hint
       }
       // Capa 1 de D4 (discovery-order): el request arranca sin mem_context. Aviso, no bloqueo.
-      if (!trivial && intent !== "session_question") {
+      if (!trivial && intent !== "session_question" && availability.engram !== "missing") {
         event.prompt.text = (event.prompt.text ?? "") + "\n\n[ENGRAM: no consultado en este request; revisá decisiones previas antes de proponer cambios]"
       }
       // harden-compaction-resume: auto-inject recovery hint when pending (determinístico, no depende del modelo)
-      if (!trivial && state && !["DONE", "INTERPRETATION_PENDING"].includes(state.state)) {
+      if (!trivial && availability.controller !== "missing" && state && !["DONE", "INTERPRETATION_PENDING"].includes(state.state)) {
         try {
           const hint = recoveryHint(state, directory, sessionId)
           if (hint) event.prompt.text = (event.prompt.text ?? "") + hint
@@ -1343,10 +1375,11 @@ export default {
       // ── 1) PENDING hard gate (0 tokens) ──
       checkCount++
       const freshState = readState(directory, sessionId)
+      const controllerState = availability.controller === "missing" ? null : freshState
       const pendingStates = ["ROUTE_DECISION_PENDING", "EXECUTION_DECISION_PENDING", "CLARIFICATION_PENDING"]
       // multisession-ownership-guard: el PENDING de OTRA sesión no congela esta sesión.
       const foreignPendingOwner = !!freshState && isForeignPendingOwner(freshState, sessionId)
-      if (freshState && pendingStates.includes(freshState.state) && !foreignPendingOwner) {
+      if (controllerState && pendingStates.includes(controllerState.state) && !foreignPendingOwner) {
         // cache ALLOW per revision, BLOCKED never cached
         if (lastCheck && freshState.revision === lastCheck.revision && checkCount % 5 !== 0 && lastCheck.result === "ALLOW") {
           // reuse cached ALLOW
@@ -1393,7 +1426,7 @@ export default {
 
       // ── 1.5) Router determinista: openspec-propose bloquea si 1+ no-downgradeable sin Alternatives ──
       const isOpenspecPropose = tool.includes("openspec") && (tool.includes("propose") || args?.filePath?.includes("openspec/changes") || args?.path?.includes("openspec/changes"))
-      if (isOpenspecPropose) {
+      if (isOpenspecPropose && availability.controller !== "missing") {
         const s = readState(directory, sessionId)
         if (s?.level === "1+" && s?._routerNeedsAlternatives) {
           // check if design.md has Alternatives
@@ -1435,13 +1468,13 @@ export default {
         discoveryAudit(sessionId, "engram_skipped", `${tool} sin mem_context al iniciar discovery`)
       }
       // Capa 3: edición 1+ exige mem_search exitoso cuando Engram responde.
-      if (isEditTool && engramRelevantNow && shouldBlockEngramEdit({
-        level: (freshState as any)?.level ?? null,
+      if (isEditTool && engramRelevantNow && availability.engram !== "missing" && shouldBlockEngramEdit({
+        level: (controllerState as any)?.level ?? null,
         searchedInRequest: engramSearchByRequest.get(sessionId) === true,
         downSince: engramDownBySession.get(sessionId) ?? null,
         now: Date.now(),
         ttlMs: engramDegradedTtlMs(),
-      })) {
+      }) && (availability.engram === "available" || spendUnknownBlock(sessionId, "engram"))) {
         discoveryAudit(sessionId, "engram_block", "edición 1+ sin mem_search exitoso en el request")
         throw new Error("BLOCKED: consultá memoria (mem_search) antes de cambiar decisiones de nivel 1+")
       }
@@ -1491,7 +1524,7 @@ export default {
         const codegraphOk = gated
           ? isCodegraphGateActive({
               mode: codegraphMode(),
-              available: isCodegraphAvailable(directory),
+              available: codegraphPresent(),
               degradedSince: codegraphDegradedBySession.get(sessionId) ?? null,
               now: Date.now(),
               ttlMs: codegraphDegradedTtlMs(),
@@ -1519,7 +1552,7 @@ export default {
         const readBlocked = !isDiscoverySearch && shouldBlockCodeRead({
           isCodeFile, isLiteralGrep, isSpecTasksPath, isDocsPath, isTaskTracked, codegraphOk, hasDiscoveryHit: discoveryHit,
         })
-        if (searchReason !== null || readBlocked) {
+        if ((searchReason !== null || readBlocked) && codegraphMayBlock(sessionId)) {
           // Métrica de evasión real (misma convención que engramBypassCount:648):
           // cuántas lecturas de código saltaron el gate sin explore completado.
           try {
@@ -1595,7 +1628,7 @@ export default {
             const codegraphOkShell = gatedShell.length > 0
               ? isCodegraphGateActive({
                   mode: codegraphMode(),
-                  available: isCodegraphAvailable(directory),
+                  available: codegraphPresent(),
                   degradedSince: codegraphDegradedBySession.get(sessionId) ?? null,
                   now: Date.now(),
                   ttlMs: codegraphDegradedTtlMs(),
@@ -1604,7 +1637,7 @@ export default {
             const hasDiscoveryShell = codegraphOkShell
               ? discoveryHitByRequest.get(sessionId) === true || staleReadAllowedByRequest.get(sessionId) === true
               : false
-            if (gatedShell.length > 0 && codegraphOkShell && !hasDiscoveryShell) {
+            if (gatedShell.length > 0 && codegraphOkShell && !hasDiscoveryShell && codegraphMayBlock(sessionId)) {
               throw new Error(
                 `BLOCKED: sin discovery estructural en esta sesión — llamá codegraph_codegraph_explore("${gatedShell[0]}") antes de leer código por shell`
               )
@@ -1614,7 +1647,7 @@ export default {
       }
 
       // ── 3.5) Shell file-mutation gate (harden-task-integrity: shell mutante requiere validate_edit) ──
-      if (tool === "shell" && freshState && ["EXECUTING_INLINE", "EXECUTING_SUBAGENTS"].includes(freshState.state)) {
+      if (tool === "shell" && controllerState && ["EXECUTING_INLINE", "EXECUTING_SUBAGENTS"].includes(controllerState.state)) {
         const cmdForMutation: string = args?.command || args?.cmd || ""
         const isMutating = isShellMutation(cmdForMutation)
         if (isMutating) {
@@ -1674,7 +1707,29 @@ export default {
         }
       }
 
-      // ── 4) validate_edit in-process for edit/write (V2 keeps both tools; patch usa patchText y queda fuera — follow-up) ──
+      // ── 4) validate_edit in-process. Los modelos GPT-5+ reciben `patch` en vez de edit/write:
+      // sin registrar sus rutas, complete_task quedaba bloqueado en "validate required".
+      if (tool === "patch" && typeof args?.patchText === "string") {
+        const patched = extractPathsFromPatch(args.patchText)
+        for (const p of patched) {
+          if (!isPathInsideProject(p, directory)) throw new Error(`BLOCKED: path outside project: ${p}`)
+        }
+        try {
+          const st = readState(directory, sessionId)
+          if (st && patched.length > 0) {
+            const byFile: Record<string, any> = { ...((st as any).lastValidated?.byFile ?? {}) }
+            for (const p of patched) {
+              const fullPath = resolve(directory, p)
+              const entry = { hash: fastFingerprint(fullPath), ts: Date.now(), mode: existsSync(fullPath) ? "replace" : "create" }
+              byFile[p] = entry
+              ;(st as any).lastValidated = { byFile, filePath: p, ...entry }
+            }
+            persistState(directory, st, ["lastValidated"], sessionId)
+          }
+        } catch {}
+      }
+
+      // edit/write
       if (tool === "edit" || tool === "write") {
         const oldString: string = args?.oldString ?? ""
         const newString: string = args?.newString ?? args?.content ?? ""

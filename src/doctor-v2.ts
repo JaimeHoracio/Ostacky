@@ -213,6 +213,14 @@ export function checkDoctorV2(projectRoot: string): string[] {
     }
   }
 
+  // 3.5) Herramientas del stack sin registrar: /install-stack las repone
+  const missingServers = ["codegraph", "engram", "openspec", "ostacky-controller"].filter(
+    (name) => !(name in servers) && !(name in mcp)
+  );
+  if (missingServers.length > 0) {
+    lines.push(`⚠️ modo básico: sin ${missingServers.join(", ")} en mcp.servers — ejecutá /install-stack y reiniciá OpenCode`);
+  }
+
   // 4) Entradas mcp.servers con forma V2 (type/command-url/disabled/timeout) + binarios locales
   for (const [name, entry] of Object.entries(servers)) {
     if (!entry || typeof entry !== "object") continue;

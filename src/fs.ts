@@ -13,7 +13,7 @@ import {
 } from "fs";
 import { createHash } from "crypto";
 import { homedir } from "os";
-import { join, resolve, dirname, relative, basename } from "path";
+import { join, resolve, dirname, relative, basename, sep } from "path";
 import { execFileSync } from "child_process";
 import { sha256 } from "./security.js";
 import type { OpenCodePaths } from "./types.js";
@@ -200,6 +200,27 @@ export function copyDirRecursive(src: string, dest: string, skipGenerated: boole
   }
 }
 
+/** Archivos del plugin ostacky-controller: el entry importa a todos los demás. */
+export const CONTROLLER_PLUGIN_FILES = [
+  "index.ts",
+  "controller-core.ts",
+  "security.ts",
+  "tiered.ts",
+  "session-slots.ts",
+  "session-store.ts",
+  "availability.ts",
+] as const;
+
+/** Copia el plugin completo; un archivo faltante es un error (el plugin no cargaría). */
+export function copyControllerPlugin(sourceDir: string, destDir: string): void {
+  mkdirSync(destDir, { recursive: true });
+  for (const file of CONTROLLER_PLUGIN_FILES) {
+    const source = join(sourceDir, file);
+    if (!existsSync(source)) throw new Error(`Falta ${file} en el plugin bundleado: ${sourceDir}`);
+    copyFileSync(source, join(destDir, file));
+  }
+}
+
 /**
  * Computes a deterministic tree hash of a directory: lists sorted files,
  * concatenates relative paths + sha256 of each file's content, and returns
@@ -226,7 +247,8 @@ function walkForHash(root: string, current: string, lines: string[]): void {
     if (stat.isDirectory()) {
       walkForHash(root, full, lines);
     } else {
-      const rel = relative(root, full);
+      // Separador fijo: el hash del manifest debe coincidir en Windows, Linux y Mac.
+      const rel = relative(root, full).split(sep).join("/");
       const content = readFileSync(full, "utf-8");
       lines.push(`${rel}:${sha256(content)}`);
     }

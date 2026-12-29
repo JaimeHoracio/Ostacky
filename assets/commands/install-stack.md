@@ -10,7 +10,25 @@ Instala el stack tecnológico de desarrollo para OpenCode. **IMPORTANTE:** las h
 
 **RESTRICCIÓN ABSOLUTA:** instalar ÚNICAMENTE para OpenCode. Está terminantemente prohibido crear o modificar archivos en `.claude/`, `.kiro/`, `.cursor/`, `.gemini/`, `.codex/`, `.antigravity/`, `.windsurf/` o cualquier otro directorio de plataformas externas.
 
-**Origen del set curado:** el set de 15 skills referenciado en `assets/agents/ostacky.md` está bundleado en `assets/skills/` dentro del paquete npm. La definición del set y su trazabilidad viven en `manifest.json` y `.opencode/ostacky-lock.json`.
+**Origen del set curado:** el set de 17 skills referenciado en `assets/agents/ostacky.md` está bundleado en `assets/skills/` dentro del paquete npm. La definición del set y su trazabilidad viven en `manifest.json` y `.opencode/ostacky-lock.json`.
+
+## Paso 0 — Reparación (hacer esto primero)
+
+Si Ostacky avisó que está en **modo básico**, o falta CodeGraph, Engram, OpenSpec o el Controller:
+
+1. Ejecutá en la raíz del proyecto (repone agente, commands, skills, MCPs, plugins y stack):
+    ```bash
+    npx ostacky install
+    ```
+2. Verificá con `npx ostacky doctor` y `opencode mcp list`.
+3. Reportá cada herramienta (CodeGraph, Engram, OpenSpec, Ostacky-Controller) con ✓ o ✗ y el error.
+4. Pedí al usuario **reiniciar OpenCode**.
+
+`npx ostacky install-stack` repone solo CodeGraph, OpenSpec y Engram; **no** el MCP del Controller ni el de OpenSpec.
+
+Seguí los pasos manuales de abajo solo si el paso 1 falla. Las rutas `assets/...` se refieren al contenido del paquete npm `ostacky`, no a tu proyecto.
+
+---
 
 ## Scope de instalación — local (default) vs global (opt-in)
 
@@ -168,19 +186,11 @@ Ostacky automáticamente detecta la ausencia del controller y opera en modo degr
 
 ## Paso 2 — Skills curadas (bundleadas)
 
-Las **15 skills curadas** están bundleadas dentro del paquete Ostacky en `assets/skills/`. No se descargan ni clonan; ya vienen en el paquete npm.
+Las **17 skills curadas** vienen dentro del paquete npm; `npx ostacky install` las copia a `.opencode/skills/<nombre>/`. Para reponer una sola: `npx ostacky add skill`.
 
-Copiá cada skill bundleada a `.opencode/skills/<nombre>/` preservando la estructura interna (incluyendo `SKILL.md` y cualquier subdirectorio como `scripts/` o `references/`):
+**Set curado (17 skills):**
 
-```bash
-# Ejemplo para una skill; aplicar a las 15
-mkdir -p .opencode/skills/brainstorming
-cp -r assets/skills/brainstorming/* .opencode/skills/brainstorming/
-```
-
-**Set curado (15 skills, referenciado en `assets/agents/ostacky.md`):**
-
-`brainstorming`, `tdd`, `review`, `execution-mode-evaluation`, `subagent-driven-development`, `dispatching-parallel-agents`, `openspec-propose`, `openspec-apply-change`, `openspec-archive-change`, `receiving-code-review`, `using-git-worktrees`, `using-superpowers`, `writing-skills`, `graceful-degradation`
+`brainstorming`, `execution-mode-evaluation`, `tdd`, `subagent-driven-development`, `dispatching-parallel-agents`, `review`, `blind-review`, `receiving-code-review`, `openspec-propose`, `openspec-apply-change`, `openspec-archive-change`, `openspec-explore`, `using-git-worktrees`, `using-superpowers`, `writing-skills`, `graceful-degradation`, `ostacky-modern-web-guidance`
 
 **Fuente de las 5 skills de Superpowers:**
 Las skills `review`, `execution-mode-evaluation`, `subagent-driven-development`, `dispatching-parallel-agents`, `using-superpowers` provienen de `obra/superpowers`:
@@ -236,7 +246,7 @@ Leé `opencode.json` (o `opencode.jsonc`) en la raíz del proyecto.
 
 ## Paso 4 — OpenSpec CLI
 
-OpenSpec se inicializa con su CLI oficial para OpenCode. Genera commands en `.opencode/commands/` y skills en `.opencode/skills/`; **no instala ni registra un MCP server local**.
+OpenSpec se inicializa con su CLI oficial para OpenCode. Genera commands en `.opencode/commands/` y skills en `.opencode/skills/`; el CLI no registra un MCP server. El MCP `openspec` que trae Ostacky lo registra `npx ostacky install`.
 
 ```bash
 npx --yes openspec init --tools opencode --force
@@ -390,7 +400,7 @@ Cada herramienta se instala en su propia carpeta dentro de `.opencode/` para man
 │   ├── using-git-worktrees/
 │   ├── using-superpowers/
 │   ├── writing-skills/
-│   └── graceful-degradation/
+│   └── graceful-degradation/   # …17 en total
 ├── tools/           # Binarios locales de herramientas externas
 │   ├── codegraph/   # Binario local de CodeGraph
 │   └── engram/      # Binario local de Engram
@@ -409,9 +419,9 @@ Cada herramienta se instala en su propia carpeta dentro de `.opencode/` para man
 
 Confirmá que:
 
-1. `.opencode/skills/` contiene las 15 skills curadas
+1. `.opencode/skills/` contiene las 17 skills curadas
 2. `.opencode/commands/` contiene los commands bundleados por Ostacky (`install-stack`, `opsx-sync`) y los 4 commands generados por OpenSpec (`opsx-apply`, `opsx-archive`, `opsx-explore`, `opsx-propose`) si OpenSpec fue inicializado
-3. `opencode.json` (o `.jsonc`) tiene los bloques MCP: `codegraph`, `engram`, `ostacky-controller` — sin campo `plugin`
+3. `opencode.json` (o `.jsonc`) tiene los bloques MCP: `codegraph`, `engram`, `openspec`, `ostacky-controller` — sin campo `plugin`
 4. `.codegraph/` existe en la raíz del proyecto (índice local de CodeGraph)
 5. El launcher local de CodeGraph funciona (`codegraph.cmd --version` en Windows o `codegraph --version` en Unix)
 6. El binario local de Engram funciona (`engram.exe --version` en Windows o `engram --version` en Unix)
@@ -486,9 +496,9 @@ Si el controller MCP no responde después de la instalación:
 
 3. **Re-instalar el plugin:**
     ```bash
-    cp assets/plugins/engram.ts .opencode/plugins/engram.ts
+    npx ostacky install
     ```
 
 ### Degradación graceful
 
-Si múltiples tools fallan, Ostacky opera en modo degraded. Ver `assets/skills/graceful-degradation/SKILL.md` para los flujos alternativos disponibles.
+Si múltiples tools fallan, Ostacky opera en modo degraded. Ver la skill `graceful-degradation` para los flujos alternativos disponibles.

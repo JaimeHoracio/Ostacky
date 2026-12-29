@@ -224,6 +224,15 @@ export default {
     // inflation (e.g. 170 sessions for 1 real conversation, issue #116).
     const subAgentSessions = new Set<string>()
 
+    // true ante la duda: un OpenCode sin lista de herramientas conserva el aviso.
+    async function hasMemoryTools(): Promise<boolean> {
+      try {
+        return (await ctx.tool.list()).some((t: { id: string }) => t.id.includes("mem_search"))
+      } catch {
+        return true
+      }
+    }
+
     // Tiered cache-friendly: single source of truth via src/tiered.ts
     const trivialBySession = new Map<string, boolean>()
     // isTrivial y getControllerState importados lógicamente desde src/tiered.ts
@@ -433,6 +442,8 @@ export default {
       const isTrivial = trivialBySession.get(sessionId) ?? false
       const state = getControllerState(directory)
       const shouldBeTrivial = isTrivial && state === "DONE"
+      // Sin las herramientas MCP conectadas no se anuncia Engram.
+      if (!(await hasMemoryTools())) return
       const pointer = shouldBeTrivial
         ? "Engram disponible — detalles a demanda (usa mem_search si necesitas recordar)."
         : MEMORY_POINTER

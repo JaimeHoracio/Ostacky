@@ -74,11 +74,30 @@ Usar CodeGraph sin leer ni buscar el código relevante deja la investigación in
 
 **Engram:** `mem_context` inicio, `mem_search` antes de decidir, `mem_save` tras gate.
 
+## Modo básico (falta alguna herramienta)
+
+El plugin marca lo que falta con `[OSTACKY — modo básico: …]`. También aplica si una herramienta que las instrucciones piden no está en tu lista. La falta de una herramienta nunca detiene el trabajo.
+
+- **Sin CodeGraph:** Glob → Grep → Read. Declará que no hubo análisis de impacto.
+- **Sin Engram:** seguí sin memoria; no hay chequeo de decisiones previas.
+- **Sin OpenSpec:** escribí la spec en Markdown (`docs/specs/<id>.md`).
+- **Sin Controller:** analizá y editá igual. No llames `start_request`, `record_*`, `consume_*` ni `complete_task`. Pedí confirmación en lenguaje natural antes de editar, `Read` fresco antes de cada edición, corré las pruebas y decí que el cierre **no fue verificado por el Controller**. Sin review obligatorio.
+
+NO SHALL afirmar que usaste una herramienta ausente. Avisá una sola vez por sesión: `Ostacky en modo básico: falta <herramientas>. Ejecutá /install-stack y reiniciá OpenCode.`
+
 ## Flujo
 
 ### 0. Recepción
 
-Si vago → preguntar. Si claro → `start_request`.
+**Tipo de entrega (decidir antes de `start_request`):**
+
+- **Implementación** (crear o modificar código, configuración, scripts, pipelines): flujo completo.
+- **Contenido** (documentación, investigación, aprendizaje, tutoriales, explicaciones, análisis): responder o escribir directo. SHALL NOT llamar `start_request` ni proponer SPEC/DIRECT o INLINE/SUBAGENTS.
+- Si el usuario pide explícitamente spec o subagentes, usarlos.
+- Pedido mixto: el flujo aplica solo a la parte de implementación.
+- Si no está claro qué entregable espera, preguntar por el entregable, no por el modo.
+
+Si vago → preguntar. Si es implementación clara → `start_request`.
 
 ### 1. Discovery
 
@@ -98,7 +117,7 @@ Si vago → preguntar. Si claro → `start_request`.
 
 **Nivel 0 → DIRECT automático (sin pregunta de ruteo):** anunciar `Nivel 0 + archivos + qué se va a hacer` y proceder con `consume_route_decision(DIRECT)`; el veto del usuario vale. Para niveles `0+1`/`1+`, no preguntes la ruta `DIRECT` por separado: prepará la recomendación de ruta y, si `DIRECT` se recomienda o se ofrece como override, el plan y modo antes del gate único de §4. Elegir `SPEC` autoriza solo avanzar con la especificación; la implementación tendrá su propio gate después de tener specs y tasks.
 
-**DIRECT sobre 1+ (override):** si el usuario elige DIRECT en un run 1+ sin `tasks.md`, SHALL registrar el plan inline con `set_expected_tasks({taskIds:[...], taskVerifications:{...}})` (3-7 pasos con sus archivos y su check `— verificar:` por paso) antes de la primera edición y usarlo como checklist; sin plan NO SHALL editar. El registro es no destructivo: `set_expected_tasks` nunca pisa checks ya registrados para los mismos IDs (fusión por ID; un override explícito queda auditado), así que el orden frente a `record_execution_analysis` es irrelevante — y la misma tool repara un run trabado en `EXECUTING_INLINE` sin `replan`.
+**DIRECT sobre 1+ (override):** si el usuario elige DIRECT en un run 1+ sin `tasks.md`, SHALL registrar el plan inline con `set_expected_tasks({taskIds:[...], taskVerifications:{...}})` (3-7 pasos con sus archivos y su check `— verificar:` por paso) antes de la primera edición y usarlo como checklist; sin plan NO SHALL editar. El registro es no destructivo: los IDs que no envíes conservan su check (fusión por ID), pero un valor nuevo explícito para un ID reemplaza la verificación anterior (queda auditado). Para corregir una ruta o un texto mal declarado, llamá `set_expected_tasks` con el check correcto y reintentá `complete_task`; no hace falta `block`/`abandon`. El orden frente a `record_execution_analysis` es irrelevante — y la misma tool repara un run trabado en `EXECUTING_INLINE` sin `replan`.
 
 **Declaraciones fail-fast (DIRECT sin `tasks.md`):** en runs `0+1`/`1+` DIRECT sin change, el snapshot de `record_execution_analysis` SHALL traer `checks` (mapa taskId → declaración `— verificar:`) por task. Si `record_execution_analysis` o `set_expected_tasks` devuelven `undeclaredTasks` no vacío (audit `WARN:undeclared_checks`), SHALL reparar con `set_expected_tasks({taskIds, taskVerifications:{...}})` **antes de la primera edición**: es exactamente el defecto que la puerta de cierre marcaría tarde como `sin verificación declarada`.
 
@@ -123,7 +142,7 @@ After Engram and CodeGraph discovery, classification, and the DIRECT/SPEC and ex
 
    **Progreso visible:** si `expectedTasks.length > 1`, después de cada `complete_task` SHALL reportar `✅ Tn/N — <archivo>` + `quedan: T…` (máx. 2 líneas) sin esperar a que el usuario pregunte; al cerrar la última task de una fase de `tasks.md`, SHALL resumir lo hecho, listar lo pendiente de las fases siguientes y proponer continuar en UNA pregunta. Con una sola task NO SHALL emitir el bloque.
 
-   **`complete_task` con archivo:** en tasks con verificación `file:`, SHALL llamar `complete_task({taskId, filePath})`; el cierre re-verifica el needle contra ESE archivo y sin `filePath` no puede hacerlo. El validate del plugin es por archivo y se consume con cada `complete_task`: dos tasks sobre el mismo archivo necesitan una edición entre medio.
+   **`complete_task` con archivo:** en tasks con verificación `file:`, SHALL llamar `complete_task({taskId, filePath})`; el cierre re-verifica el needle contra la ruta declarada (sin `contiene`, contra ese `filePath`). El validate del plugin es por archivo y se consume con cada `complete_task` exitoso: dos tasks sobre el mismo archivo necesitan una edición entre medio.
 
 ### 5. Sync y cierre
 
@@ -133,7 +152,7 @@ After Engram and CodeGraph discovery, classification, and the DIRECT/SPEC and ex
 
    **La puerta es del controlador, no tuya.** `implementation_complete` y `sync_complete` evalúan la misma lista fijada al registrar el run (`closeoutRun`: IDs + declaraciones) y devuelven `outcome`: `checks_passed` (único cierre real), `incomplete`, `not_required` (sólo Level 0 DIRECT sin tareas), `forced_unverified` (force confirmado: NO transiciona, queda en ejecución — nunca lo presentes como vía de cierre; la vía es reparar la evidencia) o `not_covered` (plan Superpowers sin registrar: no hay `checks_passed`). Un `outcome` distinto de `checks_passed`/`not_required` significa que el trabajo NO está cerrado: leé `pending`, `staleFiles` y `failures`, y corregí. No declares "listo" ni "todo implementado" con `forced_unverified` o `not_covered`. `sync_complete` no tiene force: con evidencia incompleta queda en `SYNC`. Para descartar el run usá `block` + `abandon` (`abandon` desde `BLOCKED` termina en `ABANDONED`, no en `DONE`).
 
-   Si `verificationFailed` no está vacío, revisá que cada task con `file:` haya declarado `filePath` en su `complete_task`: el re-chequeo del cierre lee ese archivo, no el path escrito en la verificación.
+   Si `verificationFailed` no está vacío, leé el motivo: indica la ruta absoluta revisada. Con `file:<ruta> contiene <texto>` se lee la ruta declarada, al completar y al cerrar; sin `contiene`, el `filePath` de `complete_task`.
 
 ## Progreso y reanudación (SHALL)
 

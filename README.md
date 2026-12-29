@@ -163,6 +163,16 @@ Engram y CodeGraph viven en `.opencode/tools/<herramienta>/bin/` y se exponen co
 - **Windows `cmd.exe ... codegraph.cmd init -i` durante el install:** warning no fatal — el binario quedó, solo falta el índice. Reintentá con `npx ostacky install-stack --scope local` o corré `.opencode\tools\codegraph\bin\codegraph.exe init -i` dentro del proyecto.
 - **¿Errores en el stack?** Elegí el agente `ostacky` y ejecutá `/install-stack` en el chat: regenera el stack sin salir de la sesión.
 
+## Modo básico
+
+Ostacky sigue analizando y editando si falta CodeGraph, Engram, OpenSpec o el Controller. Avisa qué falta y:
+
+- Sin CodeGraph no hay análisis de impacto; sin Engram no hay memoria; sin OpenSpec las specs se escriben en Markdown.
+- Sin Controller se pide confirmación en lenguaje natural y el cierre **no queda verificado**.
+- El bloqueo de archivos con credenciales sigue activo.
+
+Para reparar, ejecutá `/install-stack` en el chat y reiniciá OpenCode. Si ese comando no existe (falló la instalación principal), corré `npx ostacky install` en el proyecto.
+
 ## Seguridad
 
 - `opencode.jsonc` puede versionarse para compartir permisos y MCP de forma reproducible.

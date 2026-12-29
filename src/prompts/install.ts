@@ -15,7 +15,7 @@ import {
   setupOpenSpec,
   installEngram,
 } from "../stack.js";
-import { ensureToolDirs, findBinaryInDir, ensureGitignore } from "../fs.js";
+import { ensureToolDirs, findBinaryInDir, ensureGitignore, copyControllerPlugin } from "../fs.js";
 import { onCancel } from "./helpers.js";
 
 export async function doInstallStack(toolsDir?: string, projectRoot?: string): Promise<boolean> {
@@ -148,19 +148,10 @@ export async function doInstallAll(manifest: Manifest, paths: OpenCodePaths, opt
   // Plugins: package dir ostacky-controller/ + engram.ts (formato V2 — cada
   // .ts suelto se carga como plugin independiente, los helpers no van sueltos)
   try {
-    const { copyFileSync, mkdirSync, existsSync, rmSync } = await import("fs");
-    const { join } = await import("path");
+    const { copyFileSync, mkdirSync, rmSync } = await import("fs");
     const { PACKAGE_ROOT } = await import("../github.js");
-    const { findProjectRoot } = await import("../fs.js");
     const packageSrc = join(PACKAGE_ROOT, "assets", "plugins", "ostacky-controller");
-    const packageDest = join(paths.plugins, "ostacky-controller");
-    if (existsSync(join(packageSrc, "index.ts"))) {
-      mkdirSync(packageDest, { recursive: true });
-      for (const f of ["index.ts", "controller-core.ts", "security.ts", "tiered.ts"]) {
-        const s = join(packageSrc, f);
-        if (existsSync(s)) copyFileSync(s, join(packageDest, f));
-      }
-    }
+    copyControllerPlugin(packageSrc, join(paths.plugins, "ostacky-controller"));
     // Cleanup legacy: sueltos que el server carga como plugins y fallan (sin default),
     // más guard/controller viejos de instalaciones previas
     for (const legacy of ["ostacky-plugin.ts", "controller-core.ts", "security.ts", "tiered.ts", "ostacky-guard.ts", "ostacky-controller.ts"]) {
@@ -173,7 +164,10 @@ export async function doInstallAll(manifest: Manifest, paths: OpenCodePaths, opt
       mkdirSync(paths.plugins, { recursive: true });
       copyFileSync(srcEng, destEng);
     }
-  } catch {}
+  } catch (e) {
+    p.log.error(`Error instalando plugins: ${(e as Error).message}`);
+    errors++;
+  }
 
   let stackOk = true;
   let missingTools: string[] = [];

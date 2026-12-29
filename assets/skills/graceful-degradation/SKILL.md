@@ -19,11 +19,14 @@ When critical tools are unavailable, this skill provides a systematic approach t
 |------|------|----------------|--------|
 | CodeGraph | MCP server | Engram → Read + Glob | No structural analysis, manual exploration |
 | Engram | MCP server | Continue without memory | No persistence across sessions |
-| Controller | MCP server | Inline validation + manual state | No state machine, no edit validation |
+| OpenSpec | MCP server + CLI | Specs written as Markdown | No spec tooling |
+| Controller | MCP server (state) + plugin (gates) | Inline validation + manual state | No state machine, no verified closeout |
 
 ## Detection
 
-After health check pre-vuelo, classify the situation:
+The plugin checks which tools are connected and marks the missing ones with `[OSTACKY — modo básico: …]` (see **Modo básico** in `ostacky.md`). There is no health check to run. Do not ask for permission to continue: report once and keep working.
+
+Classify the situation:
 
 ### All Tools Available
 Normal operation. No degradation needed.
@@ -121,7 +124,7 @@ Herramientas disponibles:
 ❌ [Tool2] — [fallback being used]
 ⚠️ [Tool3] — [degraded mode]
 
-¿Continuar con funcionalidad reducida?
+Para reparar: /install-stack y reiniciar OpenCode.
 ```
 
 ### Example Reports
@@ -135,7 +138,7 @@ Herramientas disponibles:
 ❌ CodeGraph — timeout 10s
 ✅ Engram — disponible
 
-¿Continuar con lectura manual de archivos?
+Para reparar: /install-stack y reiniciar OpenCode.
 ```
 
 **All tools down:**
@@ -148,7 +151,7 @@ Herramientas disponibles:
 ❌ Engram — timeout 5s
 
 Modo básico: sin validación de edits, sin memoria persistente, sin análisis estructural.
-¿Continuar o cancelar?
+Para reparar: /install-stack y reiniciar OpenCode.
 ```
 
 ## Handoff Fallback (compaction)
@@ -214,7 +217,7 @@ If unsure → ask the user.
 
 ## Integration
 
-This skill is loaded automatically when the agent detects tool failures during the health check pre-vuelo.
+Load this skill when a tool is reported missing or fails and the short rules in `ostacky.md` are not enough.
 
 It does NOT replace other skills — it provides degraded workflows for them.
 
@@ -226,10 +229,6 @@ It does NOT replace other skills — it provides degraded workflows for them.
 Agent: ⚠️ CodeGraph no disponible (timeout 10s).
 
 Voy a usar Engram para buscar análisis previos y luego leer archivos manualmente.
-
-¿Continuar con esta aproximación?
-
-User: Sí
 
 Agent: [Uses engram_mem_search to find related analysis]
        [Uses Glob to find relevant files]
@@ -246,7 +245,7 @@ Cada edit será validado manualmente:
 - oldString ≠ newString
 - oldString aparece exactamente una vez
 
-¿Continuar?
+¿Aplico el cambio en `src/a.ts`?
 
 User: Sí
 

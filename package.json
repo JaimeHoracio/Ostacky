@@ -18,7 +18,7 @@
         "check:skills": "bun run scripts/check-skill-sync.ts",
         "hash:check": "bun run scripts/update-manifest-hashes.ts --check",
         "hash:update": "bun run build:mcp && bun run scripts/update-manifest-hashes.ts",
-        "prepublishOnly": "bun run build && bun run hash:update",
+        "prepublishOnly": "bun run prebuild && bun run hash:update && bun run build",
         "update": "bun run scripts/check-skill-sync.ts && bun run scripts/sync-controller-core.ts && bun run hash:update && bun run prebuild"
     },
     "files": [

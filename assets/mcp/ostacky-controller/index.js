@@ -399,6 +399,32 @@ export function findTestEvidence({ runs, cmd, lastMutationTs, now = Date.now() }
 }
 
 /**
+ * `file:<ruta> contiene <texto>`: manda la ruta declarada. Sin `contiene` la
+ * declaración no es necesariamente una ruta, así que manda el archivo de la tarea.
+ * Fuente única para verifyTask y el cierre.
+ */
+function parseFileCheck(declaration, taskFilePath) {
+    const parts = declaration.split('contiene');
+    const left = (parts[0] || '').trim();
+    const needle = (parts[1] || parts[0] || '').trim() || declaration;
+    const path = parts.length > 1 && left ? left : taskFilePath || left || null;
+    return { path, needle };
+}
+
+/** Comprueba que el archivo contenga `needle` y explica el fallo con la ruta absoluta. */
+function checkFileContains(filePath, needle, statePath) {
+    if (!filePath) return { ok: false, reason: 'sin archivo que revisar: pasá filePath' };
+    const abs = resolve(getProjectRoot(statePath), filePath);
+    if (!existsSync(abs)) return { ok: false, reason: `no existe el archivo ${abs}` };
+    try {
+        if (readFileSync(abs, 'utf-8').includes(needle)) return { ok: true, reason: 'encontrado' };
+    } catch (e) {
+        return { ok: false, reason: `no se pudo leer ${abs}: ${e.message}` };
+    }
+    return { ok: false, reason: `el archivo ${abs} no contiene "${needle}"` };
+}
+
+/**
  * verifiable-task-closeout: una declaración (`file:` / `codegraph:` / `test:`)
  * se evalúa con la misma evidencia local que `verifyTask`, sin persistir nada.
  * Devuelve { ok, reason } — el gate agrega el motivo a `failures`.
@@ -407,14 +433,11 @@ function evaluateDeclaredCheck(verif, task, state, statePath) {
     const raw = String(verif || '').trim();
     if (!raw) return { ok: false, reason: 'sin verificación declarada' };
     let needle = raw;
-    let declaredPath = null;
+    let fp = task?.filePath || null;
     if (needle.startsWith('codegraph:')) {
         needle = needle.slice('codegraph:'.length).trim();
     } else if (needle.startsWith('file:')) {
-        const rest = needle.slice('file:'.length).trim();
-        const parts = rest.split('contiene');
-        declaredPath = (parts[0] || '').trim() || null;
-        needle = (parts[1] || parts[0] || '').trim() || rest;
+        ({ path: fp, needle } = parseFileCheck(needle.slice('file:'.length).trim(), task?.filePath));
     } else if (needle.startsWith('test:')) {
         const cmd = needle.slice('test:'.length).trim();
         const ev = findTestEvidence({
@@ -425,16 +448,7 @@ function evaluateDeclaredCheck(verif, task, state, statePath) {
         return { ok: ev.ok, reason: ev.reason, run: ev.run, command: cmd };
     }
     if (!needle) return { ok: false, reason: `verificación vacía: ${raw}` };
-    let content = null;
-    const fp = task?.filePath || declaredPath;
-    if (fp) {
-        try {
-            const abs = fp.startsWith('/') || /^[A-Za-z]:/.test(fp) ? resolve(fp) : resolve(getProjectRoot(statePath), fp);
-            if (existsSync(abs)) content = readFileSync(abs, 'utf-8');
-        } catch {}
-    }
-    const ok = !!(content && content.includes(needle));
-    return { ok, reason: ok ? 'encontrado' : `no encontrado en ${fp || 'archivo'}`, filePath: fp, needle };
+    return { ...checkFileContains(fp, needle, statePath), filePath: fp, needle };
 }
 
 /** Compara dos listas de IDs sin importar orden ni duplicados. */
@@ -2690,7 +2704,7 @@ class OstackyController {
                 verificationFailed: failures.length ? failures : undefined,
                 current_state: this.#state.state,
                 attempted_transition: 'implementation_complete',
-                suggestion: `${detail} Si refinaste archivos tras el complete (fingerprint stale), llamá refresh_fingerprint({filePath}) por cada archivo y reintentá implementation_complete sin force. Solo si hay edición real pendiente: Read fresco → validate_edit → edit → complete_task. Si el motivo es «sin verificación declarada», podés reparar el run con set_expected_tasks({taskIds:[...], taskVerifications:{...}}) —nunca pisa checks ya registrados— y reintentar sin force. Ojo: el force confirmado solo audita (forced_unverified) y NO cierra el run; no lo ofrezcas como cierre. Para descartar trabajo usá block/abandon. No propongo cancelar; propongo completar.`,
+                suggestion: `${detail} Si refinaste archivos tras el complete (fingerprint stale), llamá refresh_fingerprint({filePath}) por cada archivo y reintentá implementation_complete sin force. Solo si hay edición real pendiente: Read fresco → validate_edit → edit → complete_task. Si el motivo es «sin verificación declarada», podés reparar el run con set_expected_tasks({taskIds:[...], taskVerifications:{...}}) —un valor nuevo reemplaza el check de ese ID, los demás se conservan— y reintentar sin force. Ojo: el force confirmado solo audita (forced_unverified) y NO cierra el run; no lo ofrezcas como cierre. Para descartar trabajo usá block/abandon. No propongo cancelar; propongo completar.`,
             };
         }
         if (hasBlocking && force) {
@@ -3883,8 +3897,6 @@ class OstackyController {
                 'complete_without_validate',
                 `complete_task without prior validate_edit for ${filePath || taskId}${isNewFile ? ' (new file, WARN not BLOCK)' : ''}`
             );
-        } else {
-            await this._clearValidatedFor(filePath);
         }
 
         // --- Generico: verificar task antes de marcar completa (evita invento)
@@ -3906,6 +3918,9 @@ class OstackyController {
                 };
             }
         }
+
+        // La validación se consume solo al completar: un check fallido no obliga a reeditar.
+        if (_ligadura) await this._clearValidatedFor(filePath);
 
         this.#state.tasks[taskId] = {
             status: 'COMPLETED',
@@ -4040,14 +4055,10 @@ class OstackyController {
                 needle = needle.slice('codegraph:'.length).trim();
                 fileHint = fileHint || info?.filePath || null;
             } else if (needle.startsWith('file:')) {
-                const rest = needle.slice('file:'.length).trim();
-                // file:path contiene string  -> split
-                const parts = rest.split('contiene');
-                needle = (parts[1] || parts[0] || '').trim();
-                const parsedPath = (parts[0] || '').trim();
-                if (parsedPath) fileHint = parsedPath;
-                else fileHint = fileHint || info?.filePath || null;
-                if (!needle) needle = rest;
+                ({ path: fileHint, needle } = parseFileCheck(
+                    needle.slice('file:'.length).trim(),
+                    filePathParam || info?.filePath
+                ));
             } else if (needle.startsWith('test:')) {
                 // test-verification-execution: evidencia real registrada por el plugin
                 // (exit + timestamp). Nunca "assumed ok"; el comando debe coincidir exacto.
@@ -4079,29 +4090,12 @@ class OstackyController {
                 return { ok: ev.ok, taskId, verif, command: cmd, reason: ev.reason, run: ev.run };
             }
             // Generic: check file content contains needle
-            let content = null;
-            let checkPath = fileHint || info?.filePath || filePathParam || null;
-            if (checkPath) {
-                const abs =
-                    checkPath.startsWith('/') || /^[A-Za-z]:/.test(checkPath)
-                        ? resolve(checkPath)
-                        : resolve(getProjectRoot(this.#statePath), checkPath);
-                if (existsSync(abs)) {
-                    try {
-                        content = readFileSync(abs, 'utf-8');
-                    } catch {}
-                }
-            }
-            let ok = false;
-            if (content && needle && content.includes(needle)) ok = true;
-            else if (!checkPath && needle) {
-                // No file hint, search in any task file? For generic, require filePath
-                ok = false;
-            }
+            const checkPath = fileHint || info?.filePath || filePathParam || null;
+            const { ok, reason } = checkFileContains(checkPath, needle, this.#statePath);
             if (!this.#state.taskVerificationResults) this.#state.taskVerificationResults = {};
             this.#state.taskVerificationResults[taskId] = { ok, verif, needle, fileHint: checkPath, ts: Date.now() };
             await this.#persist();
-            return { ok, taskId, verif, needle, fileHint: checkPath, found: ok };
+            return { ok, taskId, verif, needle, fileHint: checkPath, found: ok, reason };
         } catch (e) {
             return { ok: false, taskId, verif, error: e.message };
         }

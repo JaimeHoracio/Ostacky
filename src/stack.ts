@@ -14,6 +14,7 @@ import {
   type DirectoryPromotion,
   findExecutablePath,
   detectPlatformTarget,
+  copyControllerPlugin,
 } from "./fs.js";
 import {
   findOpenCodeConfig,
@@ -121,14 +122,7 @@ function copyOstackyControllerPlugin(projectRoot: string): void {
   const packageSource = join(PACKAGE_ROOT, "assets", "plugins", "ostacky-controller");
   const pluginsDir = join(projectRoot, ".opencode", "plugins");
   const packageDest = join(pluginsDir, "ostacky-controller");
-  if (!existsSync(join(packageSource, "index.ts"))) {
-    throw new Error(`Plugin bundleado de OstackyController no encontrado: ${packageSource}`);
-  }
-  mkdirSync(packageDest, { recursive: true });
-  for (const f of ["index.ts", "controller-core.ts", "security.ts", "tiered.ts", "session-slots.ts", "session-store.ts"]) {
-    const src = join(packageSource, f);
-    if (existsSync(src)) copyFileSync(src, join(packageDest, f));
-  }
+  copyControllerPlugin(packageSource, packageDest);
   // Limpieza legacy (v0.9.0 y anteriores copiaban 4 .ts sueltos que OpenCode
   // carga como plugins independientes y fallan sin default export).
   for (const f of ["ostacky-plugin.ts", "controller-core.ts", "security.ts", "tiered.ts"]) {
