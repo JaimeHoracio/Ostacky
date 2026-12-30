@@ -24,9 +24,18 @@
     "files": [
         "dist/",
         "assets/",
+        "!assets/mcp/*/node_modules",
         "manifest.json",
         "LICENSE"
     ],
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/JaimeHoracio/Ostacky.git"
+    },
+    "homepage": "https://github.com/JaimeHoracio/Ostacky#readme",
+    "bugs": {
+        "url": "https://github.com/JaimeHoracio/Ostacky/issues"
+    },
     "keywords": [
         "opencode",
         "installer",

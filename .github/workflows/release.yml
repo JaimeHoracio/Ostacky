@@ -15,12 +15,26 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - name: Check tag matches package.json version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg=$(node -p "require('./package.json').version")
+          if [ "$tag" != "$pkg" ]; then
+            echo "Tag v$tag no coincide con package.json ($pkg)" >&2
+            exit 1
+          fi
+
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.4.2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
 
       - name: Install dependencies
-        run: bun install
+        run: bun install --frozen-lockfile
 
       - name: Install MCP server dependencies
         run: |
@@ -34,11 +48,23 @@ jobs:
       - name: Build
         run: bun run build
 
-      - name: Update manifest hashes
-        run: bun run hash:update
+      - name: Verify manifest hashes (no se publica un manifest distinto del etiquetado)
+        run: bun run hash:check
 
       - name: Run tests
         run: bun run test:safe
+
+      # Los archivos trackeados no pueden cambiar desde el checkout del tag.
+      # dist/ está en .gitignore, así que no genera ruido.
+      - name: Verify tracked files unchanged before publish
+        run: git diff --exit-code
+
+      # --ignore-scripts evita que prepublishOnly (prebuild + hash:update + build)
+      # reescriba archivos después del chequeo anterior. Build y hash:check ya
+      # corrieron en este workflow. Si se agrega un script de publicación
+      # necesario, hay que ejecutarlo explícitamente aquí.
+      - name: Publish to npm (trusted publishing, provenance automático)
+        run: npm publish --ignore-scripts
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
