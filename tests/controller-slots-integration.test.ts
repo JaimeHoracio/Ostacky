@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,17 @@ import { join } from 'node:path';
  */
 const MCP = join(import.meta.dir, '..', 'assets', 'mcp', 'ostacky-controller', 'index.js');
 
+// handoffFallbackPath (importado en proceso) también depende del modo: se fija y se restaura.
+let prevSlotsEnv: string | undefined;
+beforeAll(() => {
+    prevSlotsEnv = process.env.OSTACKY_SESSION_SLOTS;
+    process.env.OSTACKY_SESSION_SLOTS = 'on';
+});
+afterAll(() => {
+    if (prevSlotsEnv === undefined) delete process.env.OSTACKY_SESSION_SLOTS;
+    else process.env.OSTACKY_SESSION_SLOTS = prevSlotsEnv;
+});
+
 class McpClient {
     private child: ChildProcessWithoutNullStreams;
     private buf = '';
@@ -19,7 +30,10 @@ class McpClient {
     constructor(statePath: string, cwd: string) {
         this.child = spawn(process.execPath, [MCP], {
             cwd,
-            env: { ...process.env, OSTACKY_STATE_PATH: statePath },
+            // El modo de slots es lo que esta prueba mide: se fija aquí, no se hereda.
+            // Si otro test dejara OSTACKY_SESSION_SLOTS=off en process.env, el MCP usaría
+            // el state único legado y los 8 casos fallarían sin relación con el producto.
+            env: { ...process.env, OSTACKY_STATE_PATH: statePath, OSTACKY_SESSION_SLOTS: 'on' },
             stdio: ['pipe', 'pipe', 'pipe'],
         }) as ChildProcessWithoutNullStreams;
         this.child.stdout.on('data', (chunk) => {

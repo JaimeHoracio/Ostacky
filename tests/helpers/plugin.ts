@@ -4,6 +4,8 @@ import { dirname, join } from "node:path";
 
 const plugins = join(import.meta.dir, "..", "..", "assets", "plugins");
 
+import { snapshotEnv } from "./env.ts";
+
 export const ALL_TOOLS = [
   "codegraph_codegraph_explore",
   "engram_mem_search",
@@ -35,6 +37,7 @@ export async function loadPlugin(options: {
     mkdirSync(dirname(join(root, name)), { recursive: true });
     writeFileSync(join(root, name), content);
   }
+  const restoreEnv = snapshotEnv(["OSTACKY_SESSION_SLOTS", "OSTACKY_STATE_PATH", "OSTACKY_CODEGRAPH"]);
   process.env.OSTACKY_SESSION_SLOTS = "off";
   delete process.env.OSTACKY_STATE_PATH;
   delete process.env.OSTACKY_CODEGRAPH;
@@ -67,6 +70,7 @@ export async function loadPlugin(options: {
   };
   const before = (tool: string, input: unknown) => hooks["execute.before"]({ tool, input, sessionID: "s1" });
   const stop = () => {
+    restoreEnv();
     if (existsSync(root)) rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   };
 

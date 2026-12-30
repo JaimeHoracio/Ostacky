@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { snapshotEnv } from "./env.ts";
 
 const assets = join(import.meta.dir, "..", "..", "assets");
 
@@ -20,6 +21,7 @@ export async function startRun(
     mkdirSync(dirname(join(root, name)), { recursive: true });
     writeFileSync(join(root, name), content);
   }
+  const restoreEnv = snapshotEnv(["OSTACKY_SESSION_SLOTS", "OSTACKY_STATE_PATH"]);
   process.env.OSTACKY_SESSION_SLOTS = session ? "on" : "off";
   delete process.env.OSTACKY_STATE_PATH;
   const statePath = join(root, ".opencode", "ostacky-state.json");
@@ -101,6 +103,7 @@ export async function startRun(
     await hooks["execute.after"]({ tool, input, sessionID: child, status: "completed", result });
   };
   const stop = async () => {
+    restoreEnv();
     await new Promise((resolve) => {
       child.once("exit", resolve);
       child.kill();

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { CONTROLLER_PLUGIN_FILES } from '../src/fs.ts';
 import {
     hasLocalPluginInstall,
     pluginIdFor,
@@ -146,7 +147,9 @@ describe('plugin publicado', () => {
 
 describe('derivación real del id en runtime', () => {
     const srcDir = join(import.meta.dir, '..', 'assets', 'plugins', 'ostacky-controller');
-    const files = ['index.ts', 'security.ts', 'tiered.ts', 'controller-core.ts', 'session-slots.ts', 'session-store.ts'];
+    // Lista canónica (la misma que copia el instalador): una copia fija quedaba desactualizada
+    // al agregarse availability.ts, y el plugin no cargaba en el temporal.
+    const files = CONTROLLER_PLUGIN_FILES;
 
     function copyPlugin(to: string) {
         mkdirSync(to, { recursive: true });

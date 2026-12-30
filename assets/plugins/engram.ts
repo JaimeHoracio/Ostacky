@@ -26,6 +26,7 @@ import { spawn, spawnSync } from "node:child_process"
 
 const ENGRAM_PORT = parseInt(process.env.ENGRAM_PORT ?? "7437")
 const ENGRAM_URL = `http://127.0.0.1:${ENGRAM_PORT}`
+const ENGRAM_TIMEOUT_MS = 5000
 // C3/H2 fix: resolve ENGRAM_BIN per directory with win32 .exe and absolute fallback
 function lookupOnPath(name: string): string | null {
   try {
@@ -72,6 +73,15 @@ const ENGRAM_TOOLS = new Set([
   "mem_session_end",
 ])
 
+// Escrituras que Engram atribuye a una sesión. Sin session_id las rechaza cuando
+// hay más de una sesión activa en el proyecto.
+const SESSION_WRITE_TOOLS = new Set(["mem_save", "mem_save_prompt", "mem_session_summary", "mem_capture_passive"])
+
+// OpenCode antepone el nombre del servidor MCP: engram_mem_save.
+function engramToolName(tool: string): string {
+  return tool.toLowerCase().replace(/^engram_/, "")
+}
+
 // ─── Memory Instructions ─────────────────────────────────────────────────────
 // Lazy: full protocol lives in assets/docs/engram-protocol.md (on-demand via Read).
 // System injects only pointer + nudge, not full 1.2k. Source-of-truth: src/tiered.ts for isTrivial.
@@ -92,10 +102,13 @@ async function engramFetch(
   opts: { method?: string; body?: any } = {}
 ): Promise<any> {
   try {
+    // C3 (B3): tope de 5 s (ostacky-reference.md, engram_*). Si vence, la llamada
+    // devuelve null como cualquier error y el flujo de OpenCode sigue.
     const res = await fetch(`${ENGRAM_URL}${path}`, {
       method: opts.method ?? "GET",
       headers: opts.body ? { "Content-Type": "application/json" } : undefined,
       body: opts.body ? JSON.stringify(opts.body) : undefined,
+      signal: AbortSignal.timeout(ENGRAM_TIMEOUT_MS),
     })
     return await res.json()
   } catch {
@@ -141,6 +154,30 @@ function extractProjectName(directory: string): string {
 
   // Final fallback: cwd basename (cross-platform)
   return basename(directory.replace(/\\/g, "/")) ?? "unknown"
+}
+
+// C1 (B1): el proyecto lo decide Engram. Primero le preguntamos a su servidor
+// (misma resolución que usa al guardar); si no responde, leemos
+// .engram/config.json subiendo hasta la raíz git; por último, la lógica previa.
+async function projectFromEngram(directory: string): Promise<string | null> {
+  const res = await engramFetch(`/project/current?cwd=${encodeURIComponent(directory)}`)
+  return typeof res?.project === "string" && res.project.trim() ? res.project.trim() : null
+}
+
+function projectFromConfig(directory: string): string | null {
+  let dir = directory
+  for (let depth = 0; depth < 50; depth++) {
+    try {
+      const raw = readFileSync(join(dir, ".engram", "config.json"), "utf-8")
+      const name = JSON.parse(raw)?.project_name
+      if (typeof name === "string" && name.trim()) return name.trim()
+    } catch {}
+    if (existsSync(join(dir, ".git"))) return null
+    const parent = dirname(dir)
+    if (parent === dir) return null
+    dir = parent
+  }
+  return null
 }
 
 function truncate(str: string, max: number): string {
@@ -207,7 +244,8 @@ export default {
     const directory = ctx.location.directory
     // T4: basename multiplataforma — split("/") producía keys basura con backslashes en Windows nativo
     const oldProject = basename(directory.replace(/\\/g, "/")) ?? "unknown"
-    const project = extractProjectName(directory)
+    // Provisional hasta resolver con Engram (ver más abajo, tras arrancar el servidor).
+    let project = extractProjectName(directory)
 
     // Track tool counts per session (in-memory only, not critical)
     const toolCounts = new Map<string, number>()
@@ -215,8 +253,8 @@ export default {
     // Track last nudge time per session to debounce save reminders
     const lastNudgeTime = new Map<string, number>() // sessionID -> epoch seconds
 
-    // Track which sessions we've already ensured exist in engram
-    const knownSessions = new Set<string>()
+    // OpenCode session ID -> ID confirmed by engram (differs when engram resumes an ended session)
+    const knownSessions = new Map<string, string>()
 
     // Track sub-agent session IDs so we can suppress their tool-hook registrations.
     // Sub-agents (subagent tool calls) have a parentID or a title ending in " subagent)".
@@ -254,24 +292,58 @@ export default {
     }
 
     /**
-     * Ensure a session exists in engram. Idempotent — calls POST /sessions
-     * which uses INSERT OR IGNORE. Safe to call multiple times.
+     * Ensure a session exists in engram and return its engram ID, or "" if it
+     * could not be confirmed. `renew` registers again to extend engram's
+     * 30-minute runtime lease.
      *
      * Silently skips sub-agent sessions (tracked in `subAgentSessions`).
      */
-    async function ensureSession(sessionId: string): Promise<void> {
-      if (!sessionId || knownSessions.has(sessionId)) return
+    async function ensureSession(sessionId: string, renew = false): Promise<string> {
       // Do not register sub-agent sessions in Engram (issue #116).
-      if (subAgentSessions.has(sessionId)) return
-      knownSessions.add(sessionId)
-      await engramFetch("/sessions", {
+      if (!sessionId || subAgentSessions.has(sessionId)) return ""
+      const known = knownSessions.get(sessionId)
+      if (known && !renew) return known
+      const res = await engramFetch("/sessions", {
         method: "POST",
         body: {
           id: sessionId,
           project,
           directory,
+          resume: true,
         },
       })
+      if (res?.status !== "created") return ""
+      const id: string = res.id ?? sessionId
+      knownSessions.set(sessionId, id)
+      return id
+    }
+
+    /** Session that owns a sub-agent's memories, or "" if it cannot be determined. */
+    // C4 (B4): caché por sesión. Solo se guarda una resolución confirmada; un fallo de
+    // consulta no se cachea y se reintenta en la siguiente herramienta.
+    const rootCache = new Map<string, string>()
+    async function rootSession(sessionId: string): Promise<string> {
+      const cached = rootCache.get(sessionId)
+      if (cached !== undefined) return cached
+      let current = sessionId
+      for (let depth = 0; depth < 5; depth++) {
+        let parent = childParent.get(current)
+        if (!parent) {
+          try {
+            const info: any = await (ctx.session as any).get({ sessionID: current })
+            parent = info?.parentID ?? info?.data?.parentID
+          } catch {
+            // C5 (B5): sin confirmar la raíz no registramos nada. Devolver el id propio
+            // registraba como principal a un subagente cuyo padre no se pudo consultar.
+            return ""
+          }
+        }
+        if (!parent) break
+        subAgentSessions.add(current)
+        current = parent
+      }
+      rootCache.set(sessionId, current)
+      return current
     }
 
     // Try to start engram server if not running — use per-directory resolved bin (win32 .exe + absolute)
@@ -290,6 +362,9 @@ export default {
         // Binary not found or can't start — plugin will silently no-op
       }
     }
+
+    // C1: resolver el proyecto con Engram ya arrancado. Sin respuesta, cae a config.json y luego a la lógica previa.
+    project = (await projectFromEngram(directory)) ?? projectFromConfig(directory) ?? project
 
     // Migrate project name if it changed (one-time, idempotent)
     // Must run AFTER server startup to ensure the endpoint is available
@@ -329,11 +404,11 @@ export default {
       const text = childAnswer.get(childId) ?? ""
       childAnswer.delete(childId)
       if (!parentId || text.length <= 50) return
-      await ensureSession(parentId)
+      const sessionId = (await ensureSession(parentId, true)) || parentId
       await engramFetch("/observations/passive", {
         method: "POST",
         body: {
-          session_id: parentId,
+          session_id: sessionId,
           content: stripPrivateTags(text),
           project,
           source: "task-complete",
@@ -388,9 +463,12 @@ export default {
           // V2: event.data.sessionID (flat), not properties.info.id.
           const sessionId = (event.data as { sessionID?: string })?.sessionID
           if (sessionId) {
+            const engramId = knownSessions.get(sessionId)
+            if (engramId) await engramFetch(`/sessions/${encodeURIComponent(engramId)}/end`, { method: "POST", body: {} })
             toolCounts.delete(sessionId)
             knownSessions.delete(sessionId)
             subAgentSessions.delete(sessionId)
+            rootCache.delete(sessionId)
             childParent.delete(sessionId)
             childAnswer.delete(sessionId)
             lastNudgeTime.delete(sessionId)
@@ -420,11 +498,11 @@ export default {
 
       // Only capture non-trivial prompts (>10 chars)
       if (finalContent.length > 10) {
-        await ensureSession(sessionId)
+        const engramId = (await ensureSession(sessionId, true)) || sessionId
         await engramFetch("/prompts", {
           method: "POST",
           body: {
-            session_id: sessionId,
+            session_id: engramId,
             content: stripPrivateTags(truncate(finalContent, 2000)),
             project,
           },
@@ -432,16 +510,29 @@ export default {
       }
     })
 
+    // ─── Session Binding Hook ────────────────────────────────────
+    // The model does not know its session ID: set it on every memory write.
+    await ctx.tool.hook("execute.before", async (event) => {
+      if (!SESSION_WRITE_TOOLS.has(engramToolName(event.tool))) return
+      // C2 (B2): el proyecto lo fija la sesión. El modelo no puede elegirlo, salvo la
+      // recuperación de proyecto ambiguo que Engram documenta en el schema de mem_save.
+      const input: Record<string, unknown> = { ...(event.input as Record<string, unknown>) }
+      if (input.project_choice_reason !== "user_selected_after_ambiguous_project") delete input.project
+      const engramId = await ensureSession(await rootSession(event.sessionID), true)
+      if (engramId) input.session_id = engramId
+      event.input = input
+    })
+
     // ─── Tool Execution Hook ─────────────────────────────────────
     // Count tool calls per session (for session end stats).
     // Also ensures the session exists — handles plugin reload / reconnect.
     await ctx.tool.hook("execute.after", async (event) => {
-      if (ENGRAM_TOOLS.has(event.tool.toLowerCase())) return
+      if (ENGRAM_TOOLS.has(engramToolName(event.tool))) return
 
       // event.sessionID comes from OpenCode — always available
       const sessionId = event.sessionID
       if (sessionId) {
-        await ensureSession(sessionId)
+        await ensureSession(await rootSession(sessionId))
         toolCounts.set(sessionId, (toolCounts.get(sessionId) ?? 0) + 1)
       }
     })
@@ -525,7 +616,7 @@ export default {
         // Skip if the session is too young (< 5 minutes)
         let sessionStartEpoch = 0
         try {
-          const sessionRes = await fetch(`${ENGRAM_URL}/sessions/${encodeURIComponent(sessionId)}`, {
+          const sessionRes = await fetch(`${ENGRAM_URL}/sessions/${encodeURIComponent(knownSessions.get(sessionId) ?? sessionId)}`, {
             signal: AbortSignal.timeout(200),
           })
           if (sessionRes.ok) {

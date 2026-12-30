@@ -1,11 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
+import { snapshotEnv } from './helpers/env.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { mergePluginOwnedState, persistState } from '../assets/plugins/ostacky-controller/index.ts';
 
 // Semántica de state único (legado). Con slots, persistState sin sessionId es no-op por diseño.
-process.env.OSTACKY_SESSION_SLOTS = 'off';
+// Se fija y se restaura en este archivo: dejarlo a nivel de módulo contaminaba a los demás tests.
+let restoreSlotsEnv: (() => void) | undefined;
+beforeAll(() => {
+    restoreSlotsEnv = snapshotEnv(['OSTACKY_SESSION_SLOTS']);
+    process.env.OSTACKY_SESSION_SLOTS = 'off';
+});
+afterAll(() => restoreSlotsEnv?.());
 
 /**
  * El MCP es la AUTORIDAD del estado; el plugin solo escribe un puñado de campos

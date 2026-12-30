@@ -1,4 +1,5 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { snapshotEnv } from "./helpers/env.ts";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +9,15 @@ const assets = join(import.meta.dir, "..", "assets", "plugins");
 const root = mkdtempSync(join(tmpdir(), "ostacky-e2e-"));
 mkdirSync(join(root, "src"));
 writeFileSync(join(root, "src", "a.ts"), "export const a = 1;\n");
-afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
+// Este archivo fija OSTACKY_* en sus tests: se restaura al terminar para no contaminar la suite.
+let restoreEnv: (() => void) | undefined;
+beforeAll(() => {
+  restoreEnv = snapshotEnv(["OSTACKY_SESSION_SLOTS", "OSTACKY_STATE_PATH", "OSTACKY_CODEGRAPH"]);
+});
+afterAll(() => {
+  restoreEnv?.();
+  rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+});
 
 const failing = (code: string, times: number) => {
   let calls = 0;
