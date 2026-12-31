@@ -24,13 +24,13 @@ const item = (name: string, version: string, sha256: string | null, extra: any =
 });
 
 const manifest = (over: any = {}) => ({
-    version: '0.12.0',
-    tag: 'v0.12.0',
+    version: '0.12.1',
+    tag: 'v0.12.1',
     repo: 'test',
-    agents: [item('ostacky', '0.12.0', 'aaa')],
+    agents: [item('ostacky', '0.12.1', 'aaa')],
     commands: [],
     skills: [],
-    mcpServers: [item('ostacky-controller', '0.12.0', 'bundlehash', { sourceSha256: 'treehash' })],
+    mcpServers: [item('ostacky-controller', '0.12.1', 'bundlehash', { sourceSha256: 'treehash' })],
     ...over,
 });
 
@@ -72,16 +72,16 @@ afterEach(() => {
 describe('getUpdateCandidates hash-aware', () => {
     it('misma versión y mismo hash → sin candidato', () => {
         writeLock({
-            version: '0.12.0', agents: { ostacky: lockEntry('0.12.0', 'aaa') },
-            mcpServers: { 'ostacky-controller': lockEntry('0.12.0', 'bundlehash') },
+            version: '0.12.1', agents: { ostacky: lockEntry('0.12.1', 'aaa') },
+            mcpServers: { 'ostacky-controller': lockEntry('0.12.1', 'bundlehash') },
         });
         expect(getUpdateCandidates(manifest() as any, paths())).toEqual([]);
     });
 
     it('misma versión, hash distinto (bundle reconstruido) → candidato mcpServers', () => {
         writeLock({
-            version: '0.12.0', agents: { ostacky: lockEntry('0.12.0', 'aaa') },
-            mcpServers: { 'ostacky-controller': lockEntry('0.12.0', 'oldbundle') },
+            version: '0.12.1', agents: { ostacky: lockEntry('0.12.1', 'aaa') },
+            mcpServers: { 'ostacky-controller': lockEntry('0.12.1', 'oldbundle') },
         });
         const c = getUpdateCandidates(manifest() as any, paths());
         expect(c.map((x) => `${x.type}:${x.item.name}`)).toEqual(['mcpServers:ostacky-controller']);
@@ -89,8 +89,8 @@ describe('getUpdateCandidates hash-aware', () => {
 
     it('hash instalado del dominio fuente (sourceSha256) también cuenta como al día', () => {
         writeLock({
-            version: '0.12.0', agents: { ostacky: lockEntry('0.12.0', 'aaa') },
-            mcpServers: { 'ostacky-controller': lockEntry('0.12.0', 'treehash') },
+            version: '0.12.1', agents: { ostacky: lockEntry('0.12.1', 'aaa') },
+            mcpServers: { 'ostacky-controller': lockEntry('0.12.1', 'treehash') },
         });
         expect(getUpdateCandidates(manifest() as any, paths())).toEqual([]);
     });
@@ -106,8 +106,8 @@ describe('getUpdateCandidates hash-aware', () => {
 
     it('lockfile legado sin sha256 degrada a solo-versión (misma versión → sin candidato)', () => {
         writeLock({
-            version: '0.12.0', agents: { ostacky: lockEntry('0.12.0') },
-            mcpServers: { 'ostacky-controller': lockEntry('0.12.0') },
+            version: '0.12.1', agents: { ostacky: lockEntry('0.12.1') },
+            mcpServers: { 'ostacky-controller': lockEntry('0.12.1') },
         });
         expect(getUpdateCandidates(manifest() as any, paths())).toEqual([]);
     });
@@ -118,15 +118,15 @@ describe('getUpdateCandidates hash-aware', () => {
         mkdirSync(join(opencodeDir, 'skills', 'mi-skill'), { recursive: true });
         writeFileSync(join(opencodeDir, 'skills', 'mi-skill', 'SKILL.md'), '# skill');
         writeLock({
-            version: '0.12.0',
-            agents: { ostacky: lockEntry('0.12.0', 'aaa') },
-            commands: { 'mi-cmd': lockEntry('0.12.0', 'oldcmd') },
-            skills: { 'mi-skill': lockEntry('0.12.0', 'oldskill') },
-            mcpServers: { 'ostacky-controller': lockEntry('0.12.0', 'bundlehash') },
+            version: '0.12.1',
+            agents: { ostacky: lockEntry('0.12.1', 'aaa') },
+            commands: { 'mi-cmd': lockEntry('0.12.1', 'oldcmd') },
+            skills: { 'mi-skill': lockEntry('0.12.1', 'oldskill') },
+            mcpServers: { 'ostacky-controller': lockEntry('0.12.1', 'bundlehash') },
         });
         const m = manifest({
-            commands: [item('mi-cmd', '0.12.0', 'cmdhash')],
-            skills: [item('mi-skill', '0.12.0', 'skillhash')],
+            commands: [item('mi-cmd', '0.12.1', 'cmdhash')],
+            skills: [item('mi-skill', '0.12.1', 'skillhash')],
         });
         const c = getUpdateCandidates(m as any, paths());
         expect(c.map((x) => `${x.type}:${x.item.name}`).sort()).toEqual(['commands:mi-cmd', 'skills:mi-skill']);
@@ -134,20 +134,20 @@ describe('getUpdateCandidates hash-aware', () => {
 
     it('manifest sin hashes degrada a solo-versión (misma versión → sin candidato aunque el lockfile difiera)', () => {
         writeLock({
-            version: '0.12.0', agents: { ostacky: lockEntry('0.12.0', 'loquesea') },
-            mcpServers: { 'ostacky-controller': lockEntry('0.12.0', 'loquesea') },
+            version: '0.12.1', agents: { ostacky: lockEntry('0.12.1', 'loquesea') },
+            mcpServers: { 'ostacky-controller': lockEntry('0.12.1', 'loquesea') },
         });
         const m = manifest({
-            agents: [item('ostacky', '0.12.0', null)],
-            mcpServers: [item('ostacky-controller', '0.12.0', null)],
+            agents: [item('ostacky', '0.12.1', null)],
+            mcpServers: [item('ostacky-controller', '0.12.1', null)],
         });
         expect(getUpdateCandidates(m as any, paths())).toEqual([]);
     });
 
     it('agentes: misma versión y hash distinto → candidato', () => {
         writeLock({
-            version: '0.12.0', agents: { ostacky: lockEntry('0.12.0', 'oldcontent') },
-            mcpServers: { 'ostacky-controller': lockEntry('0.12.0', 'bundlehash') },
+            version: '0.12.1', agents: { ostacky: lockEntry('0.12.1', 'oldcontent') },
+            mcpServers: { 'ostacky-controller': lockEntry('0.12.1', 'bundlehash') },
         });
         const c = getUpdateCandidates(manifest() as any, paths());
         expect(c.map((x) => `${x.type}:${x.item.name}`)).toEqual(['agents:ostacky']);
